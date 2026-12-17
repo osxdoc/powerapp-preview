@@ -295,7 +295,7 @@ function inferLookupValue(hint: LookupHint): string {
     if (k.includes('fldbrdhov')) return '#1d4ed8';
     if (k.includes('fldbrd')) return '#cbd5e1';
     if (k.includes('fldfillhov')) return '#eff6ff';
-    if (k.includes('fldfill')) return '#f8fafc';
+    if (k.includes('fldfill')) return '#ffffff';
     if (k.includes('fldfnthov')) return '#0f172a';
     if (k.includes('fldfnt')) return '#0f172a';
     if (k.includes('lblfnt')) return '#475569';
