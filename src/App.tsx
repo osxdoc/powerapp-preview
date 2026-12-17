@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Database,
   FolderOpen,
   Maximize2,
@@ -16,7 +17,8 @@ import type { ParsedApp } from './msapp/types';
 import { PowerAppRuntime } from './engine/runtime';
 import { synthesizeMockDatabase, type MockDbRelation } from './mock/synthesizer';
 import { CanvasStage, type DeviceMode, type DeviceOrientation } from './renderer/CanvasStage';
-import { DataDrawer } from './components/DataDrawer';
+import { DataDrawer, type DrawerTab } from './components/DataDrawer';
+import { analyzeAppCompatibility } from './utils/diagnostics';
 import { detectInitialLang, LANG_STORAGE_KEY, TRANSLATIONS, type Lang } from './i18n';
 
 const DEFAULT_USER = {
@@ -41,11 +43,18 @@ export function App() {
   const [orientation, setOrientation] = useState<DeviceOrientation>('portrait');
   const [showDeviceFrame, setShowDeviceFrame] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('data');
   const [pendingArchiveApps, setPendingArchiveApps] = useState<ArchiveAppEntry[] | null>(null);
   const [lang, setLang] = useState<Lang>(detectInitialLang);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const prevAppRef = useRef<ParsedApp | null>(null);
   const t = TRANSLATIONS[lang];
+
+  const compatReport = useMemo(
+    () => (runtime ? analyzeAppCompatibility(runtime.app) : null),
+    [runtime]
+  );
+  const circularRefCount = compatReport?.circularReferences.length ?? 0;
 
   const handleSetLang = useCallback((nextLang: Lang) => {
     setLang(nextLang);
@@ -328,10 +337,28 @@ export function App() {
               <RotateCcw size={15} />
               <span>{t.restartLabel}</span>
             </button>
+            {circularRefCount > 0 && (
+              <button
+                type="button"
+                className="tool-btn danger"
+                onClick={() => {
+                  setDrawerTab('diagnostics');
+                  setDrawerOpen(true);
+                }}
+                title={t.circularRefsBtnTitle}
+              >
+                <AlertCircle size={15} />
+                <span>{t.circularRefsBtnLabel}</span>
+                <span className="pill-badge danger">{circularRefCount}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`tool-btn ${drawerOpen ? 'active' : ''}`}
-              onClick={() => setDrawerOpen((o) => !o)}
+              onClick={() => {
+                if (!drawerOpen) setDrawerTab('data');
+                setDrawerOpen((o) => !o);
+              }}
               title={t.mockDbTitle}
             >
               <Database size={15} />
@@ -406,6 +433,9 @@ export function App() {
               <DataDrawer
                 runtime={runtime}
                 relations={relations}
+                compatReport={compatReport ?? undefined}
+                activeTab={drawerTab}
+                onTabChange={setDrawerTab}
                 onSaveMockDb={() => persistMockDb(runtime)}
                 onResetMockDb={handleResetMockDb}
                 onClose={() => setDrawerOpen(false)}

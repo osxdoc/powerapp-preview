@@ -1,17 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, CalendarClock, Database, Download, Gauge, Plus, RefreshCw, Terminal, Trash2, Upload, User, Wifi, X } from 'lucide-react';
+import { Activity, AlertCircle, CalendarClock, Database, Download, Gauge, Plus, RefreshCw, Terminal, Trash2, Upload, User, Wifi, X } from 'lucide-react';
 import type { PowerAppRuntime } from '../engine/runtime';
 import {
   createMockRowForSchema,
   synthesizeMockDatabase,
   type MockDbRelation,
 } from '../mock/synthesizer';
-import { analyzeAppCompatibility } from '../utils/diagnostics';
+import { analyzeAppCompatibility, type AppCompatibilityReport } from '../utils/diagnostics';
 import { TRANSLATIONS, type Lang } from '../i18n';
+
+export type DrawerTab = 'data' | 'runtime' | 'diagnostics';
 
 interface DataDrawerProps {
   runtime: PowerAppRuntime;
   relations: MockDbRelation[];
+  compatReport?: AppCompatibilityReport;
+  activeTab?: DrawerTab;
+  onTabChange?: (tab: DrawerTab) => void;
   onSaveMockDb: () => void;
   onResetMockDb: (rowsPerTable: number) => void;
   onClose: () => void;
@@ -86,13 +91,21 @@ function toDateTimeLocalValue(d: Date | null): string {
 export const DataDrawer: React.FC<DataDrawerProps> = ({
   runtime,
   relations,
+  compatReport: compatReportProp,
+  activeTab,
+  onTabChange,
   onSaveMockDb,
   onResetMockDb,
   onClose,
   lang,
 }) => {
   const t = TRANSLATIONS[lang];
-  const [tab, setTab] = useState<'data' | 'runtime' | 'diagnostics'>('data');
+  const [localTab, setLocalTab] = useState<DrawerTab>(activeTab ?? 'data');
+  const tab = activeTab ?? localTab;
+  const setTab = (next: DrawerTab) => {
+    setLocalTab(next);
+    onTabChange?.(next);
+  };
   const dsNames = Object.keys(runtime.dataSources);
   const [selectedDs, setSelectedDs] = useState<string>(dsNames[0] || '');
   const [rowsPreset, setRowsPreset] = useState<number>(8);
@@ -105,8 +118,13 @@ export const DataDrawer: React.FC<DataDrawerProps> = ({
       .join('\n')
   );
 
-  const compatReport = useMemo(() => analyzeAppCompatibility(runtime.app), [runtime.app]);
+  const computedCompat = useMemo(
+    () => compatReportProp ?? analyzeAppCompatibility(runtime.app),
+    [compatReportProp, runtime.app]
+  );
+  const compatReport = computedCompat;
   const issueCount =
+    compatReport.circularReferences.length +
     compatReport.unknownControls.length +
     compatReport.unsupportedFunctions.length +
     runtime.runtimeErrors.length;
@@ -242,7 +260,11 @@ export const DataDrawer: React.FC<DataDrawerProps> = ({
             onClick={() => setTab('diagnostics')}
           >
             <Activity size={14} /> {t.tabDiagnose}
-            {issueCount > 0 && <span className="pill-badge warn">{issueCount}</span>}
+            {issueCount > 0 && (
+              <span className={`pill-badge ${compatReport.circularReferences.length > 0 ? 'danger' : 'warn'}`}>
+                {issueCount}
+              </span>
+            )}
           </button>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} title={t.closeTitle}>
@@ -620,6 +642,27 @@ export const DataDrawer: React.FC<DataDrawerProps> = ({
               <span>·</span>
               <span>{compatReport.totalFormulas} {t.formulasWord}</span>
             </div>
+
+            <div className="diag-sub">{t.circularRefsTitle} ({compatReport.circularReferences.length})</div>
+            {compatReport.circularReferences.length === 0 ? (
+              <div className="diag-ok">{t.noCircularRefs}</div>
+            ) : (
+              <div className="diag-error-list">
+                <div className="diag-error-hint">{t.circularRefsHint}</div>
+                {compatReport.circularReferences.map((cycle, idx) => (
+                  <div key={idx} className="diag-error">
+                    <div className="diag-error-head">
+                      <AlertCircle size={13} />
+                      <strong>{cycle.screen}</strong>
+                      <span>({cycle.properties.length})</span>
+                    </div>
+                    <div className="diag-cycle-props">
+                      {cycle.properties.join(' ↔ ')}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="diag-sub">{t.unknownControlsTitle} ({compatReport.unknownControls.length})</div>
             {compatReport.unknownControls.length === 0 ? (
