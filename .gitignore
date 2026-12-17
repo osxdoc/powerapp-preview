@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.msapp
+*.tsbuildinfo
+.DS_Store
