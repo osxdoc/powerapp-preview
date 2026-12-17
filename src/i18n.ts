@@ -132,6 +132,11 @@ export interface Translations {
   allFunctionsSupported: string;
   runtimeErrorsTitle: string;
   noRuntimeErrors: string;
+  circularRefsBtnLabel: string;
+  circularRefsBtnTitle: string;
+  circularRefsTitle: string;
+  noCircularRefs: string;
+  circularRefsHint: string;
 }
 
 export const TRANSLATIONS: Record<Lang, Translations> = {
@@ -244,6 +249,11 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     allFunctionsSupported: 'Alle verwendeten Power-Fx-Funktionen werden unterstützt.',
     runtimeErrorsTitle: 'Laufzeitfehler',
     noRuntimeErrors: 'Keine Laufzeitfehler aufgetreten.',
+    circularRefsBtnLabel: 'Zirkelreferenz',
+    circularRefsBtnTitle: 'Statische Zirkelreferenzen gefunden (Power Apps Studio lehnt diese ab) — Diagnose öffnen',
+    circularRefsTitle: 'Zirkelreferenzen (Studio-Check)',
+    noCircularRefs: 'Keine statischen Zirkelreferenzen gefunden.',
+    circularRefsHint: 'Power Apps Studio prüft Abhängigkeiten statisch über alle If-/Switch-Zweige gleichzeitig und lehnt Zyklen als Fehler ab.',
   },
   en: {
     errLoadArchive: 'Could not load .msapp / .zip file.',
@@ -354,5 +364,10 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     allFunctionsSupported: 'All Power Fx functions used in this app are supported.',
     runtimeErrorsTitle: 'Runtime Errors',
     noRuntimeErrors: 'No runtime errors occurred.',
+    circularRefsBtnLabel: 'Circular Ref',
+    circularRefsBtnTitle: 'Static circular references detected (rejected by Power Apps Studio) — open Diagnostics',
+    circularRefsTitle: 'Circular References (Studio Check)',
+    noCircularRefs: 'No static circular references detected.',
+    circularRefsHint: 'Power Apps Studio validates dependencies statically across all If/Switch branches and rejects cycles as errors.',
   },
 };
