@@ -2,6 +2,8 @@
 
 **English** | [Deutsch](README.de.md)
 
+> **Live Demo:** https://osxdoc.github.io/powerapp-preview/
+
 A 100% client-side browser previewer and interactive runner for Microsoft Power Apps Canvas Apps (`.msapp`), Power Apps Export Packages (`.zip`), and Power Platform Solution archives (`.zip`).
 
 Drop an app file directly into the browser to inspect its screens, test Power Fx logic, switch between Phone / Tablet / Desktop viewports, and interact with an automatically synthesized relational mock database — without uploading your app or data to any server.

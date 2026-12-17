@@ -2,6 +2,8 @@
 
 [English](README.md) | **Deutsch**
 
+> **Live-Demo:** https://osxdoc.github.io/powerapp-preview/
+
 Eine zu **100 % clientseitige** Browser-Vorschau und interaktive Laufzeitumgebung für Microsoft Power Apps Canvas-Apps (`.msapp`), Power Apps Export-Pakete (`.zip`) und Power Platform Solution-Archive (`.zip`).
 
 Ziehe einfach eine App-Datei in den Browser, um Screens zu testen, Power-Fx-Logik interaktiv auszuführen, zwischen Smartphone-, Tablet- und Desktop-Ansicht zu wechseln und mit einer automatisch erzeugten relationalen Mockup-Datenbank zu arbeiten — komplett lokal, ohne Upload auf einen Server.
