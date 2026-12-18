@@ -32,8 +32,10 @@ export function normalizeTemplateKind(ctrl: ControlNode): string {
   if (name === 'gallerytemplate') return 'gallerytemplate';
   if (name === 'gallery') return 'gallery';
   if (name === 'groupcontainer' || id.includes('groupcontainer')) return 'container';
+  if (name === 'fluidgrid' || id.includes('fluidgrid')) return 'fluidgrid';
   if (name === 'button' || name === 'modernbutton' || name.includes('buttoncanvas') || id.includes('buttoncanvas')) return 'button';
   if (name === 'label' || name === 'moderntext' || name.includes('textcanvas') || id.includes('textcanvas')) return 'label';
+  if (name.includes('numberinput')) return 'numberinput';
   if (name === 'text' || name.includes('textinput')) return 'textinput';
   if (name === 'richtexteditor' || id.includes('richtexteditor')) return 'richtexteditor';
   if (name === 'htmlviewer' || name === 'htmltext') return 'htmlviewer';
@@ -43,6 +45,11 @@ export function normalizeTemplateKind(ctrl: ControlNode): string {
   if (name === 'circle') return 'circle';
   if (name === 'dropdown' || name === 'moderndropdown' || name.includes('dropdowncanvas')) return 'dropdown';
   if (name === 'combobox' || name === 'moderncombobox' || name.includes('comboboxcanvas')) return 'combobox';
+  if (name === 'attachments' || id.includes('attachments')) return 'attachments';
+  if (name === 'peninput' || id.includes('inkcontrol')) return 'peninput';
+  if (name === 'pdfviewer' || id.includes('pdfviewer')) return 'pdfviewer';
+  if (name === 'addmedia' || name === 'camera' || id.includes('addmedia')) return 'addmedia';
+  if (name === 'audio' || name === 'video') return 'media';
   if (name === 'checkbox' || name.includes('checkboxcanvas')) return 'checkbox';
   if (name === 'toggle' || name === 'toggleswitch' || name.includes('togglecanvas')) return 'toggle';
   if (name === 'radio' || name.includes('radiogroup')) return 'radio';
@@ -87,7 +94,11 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
   const [hover, setHover] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [comboOpen, setComboOpen] = useState(false);
+  const [comboQuery, setComboQuery] = useState('');
   const rteRef = useRef<HTMLDivElement>(null);
+  const penCanvasRef = useRef<HTMLCanvasElement>(null);
+  const drawingRef = useRef(false);
 
   const kind = normalizeTemplateKind(control);
 
@@ -650,6 +661,150 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
       if (it === selected) return true;
       return getDisplayLabel(it) === getDisplayLabel(selected);
     });
+    const isSearchable = kind === 'combobox' && evalBool(runtime, control, 'IsSearchable', scope, true);
+
+    if (isSearchable) {
+      const placeholder = evalStr(runtime, control, 'InputTextPlaceholder', scope, 'Suchen…');
+      const filteredItems = items
+        .map((it, idx) => ({ it, idx, label: getDisplayLabel(it) || '—' }))
+        .filter((entry) => !comboQuery.trim() || entry.label.toLowerCase().includes(comboQuery.trim().toLowerCase()));
+
+      return (
+        <>
+          {comboOpen && (
+            <div
+              onClick={() => setComboOpen(false)}
+              style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+            />
+          )}
+          <div
+            title={tooltip || undefined}
+            style={{
+              ...style,
+              backgroundColor: dropBg,
+              border: dropBorder,
+              padding: 0,
+              display: 'flex',
+              alignItems: 'center',
+              overflow: 'visible',
+              zIndex: comboOpen ? 99999 : style.zIndex,
+            }}
+          >
+            <button
+              type="button"
+              disabled={displayMode !== 'edit'}
+              onClick={() => {
+                if (displayMode !== 'edit') return;
+                setComboQuery('');
+                setComboOpen((v) => !v);
+              }}
+              style={{
+                width: '100%',
+                height: '100%',
+                border: 'none',
+                background: 'transparent',
+                color: selected ? style.color : '#64748b',
+                fontFamily: style.fontFamily,
+                fontSize: style.fontSize,
+                fontWeight: style.fontWeight,
+                padding: '0 8px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                textAlign: 'left',
+                cursor: displayMode === 'edit' ? 'pointer' : 'default',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {selected ? getDisplayLabel(selected) : placeholder}
+              </span>
+              <PowerAppIcon name="ChevronDown" color={chevronFill || '#475569'} size={14} />
+            </button>
+            {comboOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 2px)',
+                  left: 0,
+                  minWidth: '100%',
+                  width: Math.max(200, Number(style.width) || 200),
+                  maxHeight: 220,
+                  backgroundColor: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 6,
+                  boxShadow: '0 10px 25px rgba(15, 23, 42, 0.18)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  zIndex: 99999,
+                }}
+              >
+                <div style={{ padding: 6, borderBottom: '1px solid #e2e8f0' }}>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={comboQuery}
+                    onChange={(e) => setComboQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setComboOpen(false);
+                    }}
+                    placeholder={placeholder}
+                    style={{
+                      width: '100%',
+                      padding: '4px 8px',
+                      fontSize: '12px',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: 4,
+                      outline: 'none',
+                      color: '#0f172a',
+                      backgroundColor: '#ffffff',
+                    }}
+                  />
+                </div>
+                <div style={{ overflowY: 'auto', maxHeight: 170 }}>
+                  {filteredItems.length === 0 ? (
+                    <div style={{ padding: '8px 10px', fontSize: '12px', color: '#64748b' }}>—</div>
+                  ) : (
+                    filteredItems.map(({ it, idx, label }) => {
+                      const active = idx === selectedIdx;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            runtime.updateControlState(
+                              control.name,
+                              { selected: it, selectedItems: [it] },
+                              { prop: 'OnChange', scope }
+                            );
+                            setComboOpen(false);
+                          }}
+                          style={{
+                            width: '100%',
+                            padding: '6px 10px',
+                            border: 'none',
+                            backgroundColor: active ? '#eff6ff' : 'transparent',
+                            color: '#0f172a',
+                            fontWeight: active ? 600 : 400,
+                            fontSize: '12px',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            display: 'block',
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      );
+    }
 
     return (
       <div
@@ -799,6 +954,7 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
             height: trackH,
             borderRadius: trackH / 2,
             backgroundColor: checked ? trueFill : falseFill,
+            border: '1px solid rgba(15, 23, 42, 0.22)',
             position: 'relative',
             transition: 'background-color 150ms',
             flexShrink: 0,
@@ -1163,6 +1319,12 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
     const templateSizeRaw = evalNum(runtime, control, 'TemplateSize', scope, isHoriz ? 160 : 72);
     const templateSize = templateSizeRaw > 0 ? templateSizeRaw : 72;
 
+    const isFlexHeight =
+      !isHoriz &&
+      (control.variantName.toLowerCase().includes('variableheight') ||
+        control.variantName.toLowerCase().includes('flexibleheight'));
+    const selectedGalItem = runtime.evalControlProp(control, 'Selected', scope);
+
     const itemChildren = control.children
       .filter((c) => c.templateName !== 'galleryTemplate')
       .sort((a, b) => evalNum(runtime, a, 'ZIndex', scope, 1) - evalNum(runtime, b, 'ZIndex', scope, 1));
@@ -1188,6 +1350,12 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
         }}
       >
         {items.map((item, idx) => {
+          const isSelected =
+            selectedGalItem === item ||
+            (selectedGalItem !== null &&
+              typeof selectedGalItem === 'object' &&
+              Object.keys(item).length > 0 &&
+              JSON.stringify(selectedGalItem) === JSON.stringify(item));
           const itemScope: EvalScope = {
             ...scope,
             thisItem: item,
@@ -1195,8 +1363,26 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
             parentControl: control,
             templateWidth: cellWidth,
             templateHeight: cellHeight,
+            isSelected,
           };
           const tplFill = evalColor(runtime, control, 'TemplateFill', itemScope, 'transparent');
+          let rowHeight = templateSize;
+          if (isFlexHeight) {
+            for (const child of itemChildren) {
+              if (!evalBool(runtime, child, 'Visible', itemScope, true)) continue;
+              const cy = evalNum(runtime, child, 'Y', itemScope, 0);
+              const ch = evalNum(runtime, child, 'Height', itemScope, 24);
+              let estH = ch;
+              if (evalBool(runtime, child, 'AutoHeight', itemScope, false)) {
+                const cw = Math.max(80, evalNum(runtime, child, 'Width', itemScope, cellWidth));
+                const txt = evalStr(runtime, child, 'Text', itemScope, evalStr(runtime, child, 'HtmlText', itemScope, ''));
+                const plain = txt.replace(/<[^>]+>/g, ' ');
+                const approxLines = Math.max(1, Math.ceil(plain.length / Math.max(12, cw / 7.2)));
+                estH = Math.max(ch, approxLines * 20 + 8);
+              }
+              rowHeight = Math.max(rowHeight, cy + estH + 6);
+            }
+          }
           return (
             <div
               key={idx}
@@ -1212,7 +1398,7 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
               style={{
                 position: 'relative',
                 width: isHoriz ? templateSize : '100%',
-                height: isHoriz ? '100%' : templateSize,
+                height: isHoriz ? '100%' : rowHeight,
                 minHeight: isHoriz ? undefined : templateSize,
                 minWidth: isHoriz ? templateSize : undefined,
                 flexShrink: 0,
@@ -1227,6 +1413,39 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
             </div>
           );
         })}
+      </div>
+    );
+  }
+
+  // --- FLUID GRID (Scrollable Screen) ---
+  if (kind === 'fluidgrid') {
+    const gridW = evalNum(runtime, control, 'Width', scope, 400);
+    const sortedSections = control.children
+      .slice()
+      .sort((a, b) => evalNum(runtime, a, 'Y', scope, 0) - evalNum(runtime, b, 'Y', scope, 0));
+    return (
+      <div
+        title={tooltip || undefined}
+        style={{
+          ...style,
+          padding: 0,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'stretch',
+        }}
+      >
+        {sortedSections.map((ch) => (
+          <ControlRenderer
+            key={ch.id}
+            runtime={runtime}
+            control={ch}
+            scope={{ ...scope, parentControl: control, parentWidth: gridW }}
+            inFlexContainer={true}
+            forcedWidth={gridW}
+          />
+        ))}
       </div>
     );
   }
@@ -1429,6 +1648,314 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
             }}
           />
         ))}
+      </div>
+    );
+  }
+
+  // --- NUMBER INPUT (Modern) ---
+  if (kind === 'numberinput') {
+    const val = toNumber(runtime.evalControlProp(control, 'Value', scope));
+    const min = runtime.getRawRule(control, 'Min') ? evalNum(runtime, control, 'Min', scope, -Infinity) : undefined;
+    const max = runtime.getRawRule(control, 'Max') ? evalNum(runtime, control, 'Max', scope, Infinity) : undefined;
+    const step = evalNum(runtime, control, 'Step', scope, 1);
+    return (
+      <input
+        type="number"
+        value={Number.isFinite(val) ? val : 0}
+        min={min}
+        max={max}
+        step={step}
+        disabled={displayMode !== 'edit'}
+        title={tooltip || undefined}
+        onChange={(e) => {
+          const next = e.target.value === '' ? 0 : Number(e.target.value);
+          runtime.updateControlState(
+            control.name,
+            { value: next, text: String(next) },
+            { prop: 'OnChange', scope }
+          );
+        }}
+        style={{
+          ...style,
+          backgroundColor: style.backgroundColor === 'transparent' ? '#ffffff' : style.backgroundColor,
+          border: style.borderWidth ? style.border : '1px solid #cbd5e1',
+          outline: 'none',
+          userSelect: 'text',
+        }}
+      />
+    );
+  }
+
+  // --- ATTACHMENTS ---
+  if (kind === 'attachments') {
+    const rawList = runtime.evalControlProp(control, 'Attachments', scope);
+    const files: { Name: string; Value: string }[] = Array.isArray(rawList)
+      ? rawList.map((f: any) => ({ Name: toStringVal(f?.Name ?? f?.DisplayName ?? 'File'), Value: toStringVal(f?.Value ?? '') }))
+      : [];
+    const maxAttachments = Math.max(1, evalNum(runtime, control, 'MaxAttachments', scope, 10));
+    return (
+      <div
+        title={tooltip || undefined}
+        style={{
+          ...style,
+          backgroundColor: style.backgroundColor === 'transparent' ? '#ffffff' : style.backgroundColor,
+          border: style.borderWidth ? style.border : '1px dashed #cbd5e1',
+          padding: 6,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+          overflowY: 'auto',
+        }}
+      >
+        {files.map((f, idx) => (
+          <div
+            key={idx}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              backgroundColor: '#f1f5f9',
+              borderRadius: 4,
+              padding: '3px 8px',
+              fontSize: '0.85em',
+            }}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.Name}</span>
+            {displayMode === 'edit' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = files.filter((_, i) => i !== idx);
+                  runtime.updateControlState(control.name, { attachments: next }, { prop: 'OnRemoveFile', scope });
+                }}
+                style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, color: '#64748b' }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+        {displayMode === 'edit' && files.length < maxAttachments && (
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: '0.85em',
+              color: '#2563eb',
+              cursor: 'pointer',
+              padding: '2px 4px',
+            }}
+          >
+            <PowerAppIcon name="Paperclip" color="#2563eb" size={14} />
+            <span>Attach file…</span>
+            <input
+              type="file"
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                if (picked.length === 0) return;
+                Promise.all(
+                  picked.map(
+                    (file) =>
+                      new Promise<{ Name: string; Value: string }>((res) => {
+                        const r = new FileReader();
+                        r.onload = () => res({ Name: file.name, Value: String(r.result || '') });
+                        r.onerror = () => res({ Name: file.name, Value: '' });
+                        r.readAsDataURL(file);
+                      })
+                  )
+                ).then((added) => {
+                  runtime.updateControlState(
+                    control.name,
+                    { attachments: [...files, ...added].slice(0, maxAttachments) },
+                    { prop: 'OnAddFile', scope }
+                  );
+                });
+                e.target.value = '';
+              }}
+            />
+          </label>
+        )}
+      </div>
+    );
+  }
+
+  // --- PEN INPUT ---
+  if (kind === 'peninput') {
+    const strokeColor = evalColor(runtime, control, 'Color', scope, '#0f172a');
+    return (
+      <div
+        title={tooltip || undefined}
+        style={{
+          ...style,
+          padding: 0,
+          backgroundColor: style.backgroundColor === 'transparent' ? '#ffffff' : style.backgroundColor,
+          border: style.borderWidth ? style.border : '1px solid #cbd5e1',
+          overflow: 'hidden',
+        }}
+      >
+        <canvas
+          ref={penCanvasRef}
+          width={Math.max(80, Number(style.width) || 240)}
+          height={Math.max(40, Number(style.height) || 120)}
+          style={{ width: '100%', height: '100%', display: 'block', cursor: displayMode === 'edit' ? 'crosshair' : 'default' }}
+          onPointerDown={(e) => {
+            if (displayMode !== 'edit' || !penCanvasRef.current) return;
+            const rect = penCanvasRef.current.getBoundingClientRect();
+            const ctx = penCanvasRef.current.getContext('2d');
+            if (!ctx) return;
+            drawingRef.current = true;
+            ctx.strokeStyle = strokeColor;
+            ctx.lineWidth = 2;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+          }}
+          onPointerMove={(e) => {
+            if (!drawingRef.current || !penCanvasRef.current) return;
+            const rect = penCanvasRef.current.getBoundingClientRect();
+            const ctx = penCanvasRef.current.getContext('2d');
+            if (!ctx) return;
+            ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
+            ctx.stroke();
+          }}
+          onPointerUp={() => {
+            if (!drawingRef.current || !penCanvasRef.current) return;
+            drawingRef.current = false;
+            runtime.updateControlState(
+              control.name,
+              { media: penCanvasRef.current.toDataURL('image/png') },
+              { prop: 'OnSelect', scope }
+            );
+          }}
+        />
+        {displayMode === 'edit' && (
+          <button
+            type="button"
+            onClick={() => {
+              const c = penCanvasRef.current;
+              const ctx = c?.getContext('2d');
+              if (c && ctx) ctx.clearRect(0, 0, c.width, c.height);
+              runtime.updateControlState(control.name, { media: '' });
+            }}
+            style={{
+              position: 'absolute',
+              top: 4,
+              right: 4,
+              border: '1px solid #cbd5e1',
+              borderRadius: 4,
+              background: 'rgba(255,255,255,0.9)',
+              fontSize: 11,
+              padding: '2px 6px',
+              cursor: 'pointer',
+              color: '#334155',
+            }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // --- PDF VIEWER ---
+  if (kind === 'pdfviewer') {
+    const docUrl = evalStr(runtime, control, 'Document', scope, '');
+    const canEmbed = /^(https?:|blob:|data:application\/pdf)/i.test(docUrl);
+    return (
+      <div
+        title={tooltip || undefined}
+        style={{
+          ...style,
+          padding: 0,
+          backgroundColor: '#f8fafc',
+          border: style.borderWidth ? style.border : '1px solid #cbd5e1',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+        }}
+      >
+        {canEmbed ? (
+          <iframe src={docUrl} title={control.name} style={{ width: '100%', height: '100%', border: 'none' }} />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, color: '#475569', fontSize: 12, padding: 12 }}>
+            <PowerAppIcon name="Document" color="#64748b" size={28} />
+            <span>{docUrl || 'PDF Preview'}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- ADD MEDIA / CAMERA ---
+  if (kind === 'addmedia') {
+    const imgUrl = evalStr(runtime, control, 'Media', scope, evalStr(runtime, control, 'Image', scope, ''));
+    const text = evalStr(runtime, control, 'Text', scope, 'Tap to add picture');
+    return (
+      <label
+        title={tooltip || undefined}
+        style={{
+          ...style,
+          border: style.borderWidth ? style.border : '1px dashed #94a3b8',
+          backgroundColor: style.backgroundColor === 'transparent' ? '#f8fafc' : style.backgroundColor,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6,
+          overflow: 'hidden',
+          cursor: displayMode === 'edit' ? 'pointer' : 'default',
+        }}
+      >
+        {imgUrl ? (
+          <img src={imgUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+        ) : (
+          <>
+            <PowerAppIcon name="Camera" color="#475569" size={24} />
+            <span style={{ fontSize: '0.85em', textAlign: 'center' }}>{text}</span>
+          </>
+        )}
+        {displayMode === 'edit' && (
+          <input
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              const r = new FileReader();
+              r.onload = () => {
+                runtime.updateControlState(
+                  control.name,
+                  { media: String(r.result || '') },
+                  { prop: 'OnChange', scope }
+                );
+                runtime.triggerBehavior(control, 'OnSelect', scope);
+              };
+              r.readAsDataURL(f);
+              e.target.value = '';
+            }}
+          />
+        )}
+      </label>
+    );
+  }
+
+  // --- AUDIO / VIDEO MEDIA ---
+  if (kind === 'media') {
+    const mediaSrc = evalStr(runtime, control, 'Media', scope, '');
+    const isVideo = control.templateName.toLowerCase() === 'video';
+    return (
+      <div style={{ ...style, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+        {isVideo ? (
+          <video src={mediaSrc || undefined} controls style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+        ) : (
+          <audio src={mediaSrc || undefined} controls style={{ width: '100%' }} />
+        )}
       </div>
     );
   }

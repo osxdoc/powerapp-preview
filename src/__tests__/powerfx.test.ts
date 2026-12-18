@@ -413,4 +413,200 @@ describe('Power Fx Engine', () => {
     expect(report.unknownControls).toEqual([]);
     expect(report.unsupportedFunctions).toEqual([]);
   });
+
+  it('supports ThisItem.IsSelected, Screen.Size/ScreenSize breakpoints, Component output/behavior callbacks, SaveData/LoadData, GUID, JSONFormat, and Form validation', () => {
+    const app = createMinimalApp();
+    app.metadata.scaleToFit = false;
+    app.metadata.width = 480;
+    app.appControl = {
+      id: '1',
+      name: 'App',
+      templateName: 'appinfo',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: '',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        SizeBreakpoints: '[600, 900, 1200]',
+      },
+      children: [],
+    };
+
+    const reqCard = {
+      id: '21',
+      name: 'card_Req',
+      templateName: 'typedDataCard',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'frm_Val',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        DataField: '"Title"',
+        Required: 'true',
+        Update: 'txt_CardInput.Text',
+      },
+      children: [] as any[],
+    };
+    const txtCardInput = {
+      id: '22',
+      name: 'txt_CardInput',
+      templateName: 'text',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'card_Req',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: { Default: '""' },
+      children: [],
+    };
+    reqCard.children.push(txtCardInput);
+
+    const frmVal = {
+      id: '20',
+      name: 'frm_Val',
+      templateName: 'form',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        DataSource: 'Tasks',
+        Item: 'First(Tasks)',
+        OnFailure: 'Set(varFailed, true)',
+        OnSuccess: 'Set(varFailed, false)',
+      },
+      children: [reqCard],
+    };
+
+    const compGuid = 'comp-out-001';
+    const cmpDef = {
+      id: '30',
+      name: 'HeaderComponent',
+      templateName: compGuid,
+      templateId: 'http://microsoft.com/appmagic/Component',
+      variantName: '',
+      styleName: '',
+      parentName: '',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      isComponentDefinition: true,
+      rules: {
+        InTitle: '"Default"',
+        OutUpper: 'Upper(HeaderComponent.InTitle)',
+        OnPing: 'Set(varPinged, true)',
+      },
+      children: [],
+    };
+    const cmpInst = {
+      id: '31',
+      name: 'cmpHeaderInst',
+      templateName: compGuid,
+      templateId: 'http://microsoft.com/appmagic/Component',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 1,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        InTitle: '"Portal"',
+      },
+      children: [],
+    };
+    app.components['HeaderComponent'] = cmpDef;
+    app.components[compGuid] = cmpDef;
+
+    app.screens[0].children.push(frmVal, cmpInst);
+    app.controlsByName['frm_Val'] = frmVal;
+    app.controlsByName['card_Req'] = reqCard;
+    app.controlsByName['txt_CardInput'] = txtCardInput;
+    app.controlsByName['cmpHeaderInst'] = cmpInst;
+
+    const rt = new PowerAppRuntime(app, { Tasks: [{ ID: 1, Title: 'Existing' }] });
+    rt.start();
+
+    // Responsive Screen.Size & ScreenSize breakpoints
+    rt.setViewportSize(480, 800);
+    expect(rt.evalControlProp(app.screens[0], 'Size')).toBe(1);
+    expect(rt.evalScript('ScreenMain.Size = ScreenSize.Small')).toBe(true);
+    rt.setViewportSize(750, 900);
+    expect(rt.evalScript('ScreenMain.Size = ScreenSize.Medium')).toBe(true);
+    rt.setViewportSize(1024, 900);
+    expect(rt.evalScript('ScreenMain.Size = ScreenSize.Large')).toBe(true);
+    rt.setViewportSize(1400, 900);
+    expect(rt.evalScript('ScreenMain.Size = ScreenSize.ExtraLarge')).toBe(true);
+
+    // ThisItem.IsSelected
+    expect(rt.evalScript('If(ThisItem.IsSelected, "selected", "idle")', { thisItem: { Name: 'A' }, isSelected: true })).toBe('selected');
+    expect(rt.evalScript('If(ThisItem.IsSelected, "selected", "idle")', { thisItem: { Name: 'A' }, isSelected: false })).toBe('idle');
+
+    // Component Output Properties & Behavior Callbacks
+    expect(rt.evalScript('cmpHeaderInst.OutUpper')).toBe('PORTAL');
+    rt.evalScript('cmpHeaderInst.OnPing()');
+    expect(rt.globals.varPinged).toBe(true);
+
+    // SaveData / LoadData / ClearData
+    rt.evalScript('ClearCollect(col_Draft, { Title: "Offline Note" }); SaveData(col_Draft, "draftKey"); Clear(col_Draft)');
+    expect(rt.collections.col_Draft).toEqual([]);
+    expect(rt.evalScript('LoadData(col_Draft, "draftKey")')).toBe(true);
+    expect(rt.collections.col_Draft).toEqual([{ Title: 'Offline Note' }]);
+    rt.evalScript('ClearData("draftKey")');
+    expect(rt.evalScript('LoadData(col_Draft, "draftKey")')).toBe(false);
+
+    // GUID(), JSONFormat, Validate()
+    expect(String(rt.evalScript('GUID()'))).toMatch(/^[0-9a-f-]{36}$/i);
+    const jsonFormatted = String(rt.evalScript('JSON({ a: 1, img: "data:image/png;base64,abc" }, JSONFormat.IgnoreBinaryData)'));
+    expect(jsonFormatted).not.toContain('data:image');
+    expect(String(rt.evalScript('JSON({ a: 1 }, JSONFormat.IndentFour)'))).toContain('\n    "a": 1');
+    expect(rt.evalScript('Validate(Tasks, "Title", "")')).toBeTruthy();
+
+    // Form validation & Unsaved tracking
+    expect(rt.evalControlProp(frmVal, 'Valid')).toBe(false);
+    expect(rt.evalControlProp(frmVal, 'Unsaved')).toBe(false);
+    rt.evalScript('SubmitForm(frm_Val)');
+    expect(rt.globals.varFailed).toBe(true);
+    expect(rt.evalControlProp(reqCard, 'Error')).toBe('This field is required.');
+
+    rt.updateControlState('txt_CardInput', { text: 'Valid Title' });
+    expect(rt.evalControlProp(frmVal, 'Unsaved')).toBe(true);
+    expect(rt.evalControlProp(frmVal, 'Valid')).toBe(true);
+    rt.evalScript('SubmitForm(frm_Val)');
+    expect(rt.globals.varFailed).toBe(false);
+
+    // Extended controls kind normalization
+    const makeCtrl = (templateName: string) => ({
+      id: templateName,
+      name: `ctrl_${templateName}`,
+      templateName,
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {},
+      children: [],
+    });
+    expect(normalizeTemplateKind(makeCtrl('fluidGrid'))).toBe('fluidgrid');
+    expect(normalizeTemplateKind(makeCtrl('attachments'))).toBe('attachments');
+    expect(normalizeTemplateKind(makeCtrl('penInput'))).toBe('peninput');
+    expect(normalizeTemplateKind(makeCtrl('pdfViewer'))).toBe('pdfviewer');
+    expect(normalizeTemplateKind(makeCtrl('addMedia'))).toBe('addmedia');
+    expect(normalizeTemplateKind(makeCtrl('PowerApps_CoreControls_NumberInputCanvas'))).toBe('numberinput');
+    expect(normalizeTemplateKind(makeCtrl('audio'))).toBe('media');
+    expect(normalizeTemplateKind(makeCtrl('video'))).toBe('media');
+  });
 });

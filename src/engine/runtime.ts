@@ -45,13 +45,15 @@ export interface EvalScope {
   templateWidth?: number;
   templateHeight?: number;
   parentWidth?: number;
+  isSelected?: boolean;
 }
 
 export const SUPPORTED_FUNCTIONS: ReadonlySet<string> = new Set([
   'set', 'updatecontext', 'navigate', 'back', 'select', 'reset', 'notify', 'refresh', 'setfocus', 'exit', 'trace',
   'launch', 'concurrent', 'newform', 'editform', 'viewform', 'resetform', 'submitform',
   'if', 'switch', 'and', 'or', 'not', 'blank', 'isblank', 'isempty', 'coalesce', 'iferror', 'iserror',
-  'isblankorerror', 'errors', 'with', 'user', 'param', 'language', 'isnumeric', 'datasourceinfo',
+  'isblankorerror', 'errors', 'with', 'user', 'param', 'language', 'isnumeric', 'datasourceinfo', 'validate',
+  'savedata', 'loaddata', 'cleardata', 'guid',
   'clear', 'clearcollect', 'collect', 'defaults', 'patch', 'remove', 'removeif', 'updateif',
   'filter', 'search', 'lookup', 'groupby', 'ungroup', 'sort', 'sortbycolumns', 'first', 'last', 'firstn', 'lastn',
   'index', 'countrows', 'countif', 'counta', 'distinct', 'forall', 'addcolumns', 'renamecolumns', 'showcolumns',
@@ -83,6 +85,8 @@ export interface ControlLiveState {
   selectedItems?: Record<string, unknown>[];
   selectedDate?: Date | null;
   allItems?: Record<string, unknown>[];
+  media?: string;
+  attachments?: { Name: string; Value: string }[];
 }
 
 function getFieldCI(obj: Record<string, unknown>, key: string): unknown {
@@ -275,6 +279,32 @@ function toRecordRow(item: unknown): Record<string, unknown> {
   return { Value: item };
 }
 
+function stripBinaryStrings(val: unknown): unknown {
+  if (typeof val === 'string') {
+    return val.startsWith('data:') || val.startsWith('blob:') ? undefined : val;
+  }
+  if (Array.isArray(val)) return val.map(stripBinaryStrings);
+  if (val && typeof val === 'object' && !(val instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      const cleaned = stripBinaryStrings(v);
+      if (cleaned !== undefined) out[k] = cleaned;
+    }
+    return out;
+  }
+  return val;
+}
+
+function generateUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
 export class PowerAppRuntime {
   readonly app: ParsedApp;
   user: MockUser;
@@ -312,6 +342,8 @@ export class PowerAppRuntime {
   private namedFormulas: Record<string, AstNode> = {};
   private userFunctions: Record<string, { params: string[]; body: AstNode }> = {};
   private displayNameToInternal = new Map<string, string>();
+  private savedDataMemory: Record<string, string> = {};
+  private formSubmitted = new Set<string>();
 
   constructor(app: ParsedApp, initialDataSources: Record<string, Record<string, unknown>[]>, user?: MockUser) {
     this.app = app;
@@ -481,6 +513,7 @@ export class PowerAppRuntime {
     this.controlStates = {};
     this.formModes = {};
     this.formLastSubmit = {};
+    this.formSubmitted.clear();
     this.history = [];
     this.notifications = [];
     this.lastErrors = {};
@@ -691,6 +724,30 @@ export class PowerAppRuntime {
       return defRule ? toNumber(this.evalScript(defRule, { ...scope, selfControl: control })) : 50;
     }
 
+    if (propName === 'Value' && tpl.includes('numberinput')) {
+      if (live && live.value !== undefined) return toNumber(live.value);
+      if (live && live.text !== undefined && live.text !== '') return toNumber(live.text);
+      const defRule = this.getRawRule(control, 'Value') ?? this.getRawRule(control, 'Default');
+      return defRule ? toNumber(this.evalScript(defRule, { ...scope, selfControl: control })) : 0;
+    }
+
+    if (propName === 'Attachments' && (tpl === 'attachments' || control.templateId.toLowerCase().includes('attachments'))) {
+      if (live && live.attachments) return live.attachments;
+      const itemsRule = this.getRawRule(control, 'Items');
+      if (itemsRule) {
+        const v = this.evalScript(itemsRule, { ...scope, selfControl: control });
+        if (Array.isArray(v)) return v;
+      }
+      return [];
+    }
+
+    if (
+      (propName === 'Media' || propName === 'Photo' || propName === 'Image') &&
+      (tpl === 'addmedia' || tpl === 'camera' || tpl === 'peninput' || control.templateId.toLowerCase().includes('inkcontrol'))
+    ) {
+      if (live && live.media !== undefined) return live.media;
+    }
+
     if (propName === 'SelectedDate' && (tpl === 'datepicker' || tpl.includes('datepicker'))) {
       if (live && live.selectedDate !== undefined) return live.selectedDate;
       const defRule = this.getRawRule(control, 'DefaultDate') ?? this.getRawRule(control, 'Value');
@@ -713,9 +770,25 @@ export class PowerAppRuntime {
         return 0;
       }
       if (propName === 'LastSubmit') return this.formLastSubmit[control.name] ?? {};
-      if (propName === 'Valid') return true;
-      if (propName === 'Unsaved') return false;
+      if (propName === 'Valid') return this.validateForm(control, scope).valid;
+      if (propName === 'Unsaved') return this.isFormUnsaved(control);
       if (propName === 'Updates') return this.collectFormUpdates(control, scope);
+    }
+
+    if ((tpl === 'typeddatacard' || tpl === 'datacard') && propName === 'Error') {
+      const explicitRule = this.getRawRule(control, 'Error');
+      if (explicitRule) {
+        const val = this.evalScript(explicitRule, { ...scope, selfControl: control });
+        if (!isBlankValue(val)) return toStringVal(val);
+      }
+      if (control.parentName && this.formSubmitted.has(control.parentName)) {
+        const req = toBool(this.evalControlProp(control, 'Required', scope));
+        if (req) {
+          const upd = 'Update' in control.rules ? this.evalControlProp(control, 'Update', { ...scope, parentControl: control }) : undefined;
+          if (isBlankValue(upd)) return 'This field is required.';
+        }
+      }
+      return '';
     }
 
     // Cache key only when no row-specific ThisItem/locals/component instance exist
@@ -735,6 +808,7 @@ export class PowerAppRuntime {
       if (control.templateName === 'screen') {
         if (propName === 'Width') return this.app.metadata.scaleToFit ? this.app.metadata.width : this.viewportWidth;
         if (propName === 'Height') return this.app.metadata.scaleToFit ? this.app.metadata.height : this.viewportHeight;
+        if (propName === 'Size') return this.computeScreenSize();
       }
       if (propName === 'Visible') return true;
       if (propName === 'DisplayMode') return 'edit';
@@ -894,12 +968,48 @@ export class PowerAppRuntime {
     }
   }
 
+  private getScreenSizeBreakpoints(): number[] {
+    const bpRule = this.app.appControl?.rules['SizeBreakpoints'];
+    if (bpRule) {
+      try {
+        const v = this.evalScript(bpRule, { selfControl: this.app.appControl || undefined });
+        if (Array.isArray(v) && v.length >= 3) {
+          const nums = v.map((it) =>
+            it && typeof it === 'object' && 'Value' in (it as any) ? toNumber((it as any).Value) : toNumber(it)
+          );
+          if (nums.every((n) => Number.isFinite(n) && n > 0)) return nums.slice(0, 3);
+        }
+      } catch {
+        // ignore invalid SizeBreakpoints
+      }
+    }
+    return [600, 900, 1200];
+  }
+
+  private computeScreenSize(): 1 | 2 | 3 | 4 {
+    const w = this.app.metadata.scaleToFit ? this.app.metadata.width : this.viewportWidth;
+    const [b1, b2, b3] = this.getScreenSizeBreakpoints();
+    if (w < b1) return 1;
+    if (w < b2) return 2;
+    if (w < b3) return 3;
+    return 4;
+  }
+
   private resolveGlobal(name: string): unknown {
     if (name in this.collections) return this.collections[name];
     if (name in this.dataSources) return this.dataSources[name];
     if (name in this.globals) return this.globals[name];
+    if (name in this.namedFormulas) {
+      return this.evalNode(this.namedFormulas[name], {});
+    }
     if (name in POWER_APPS_ENUMS) return POWER_APPS_ENUMS[name];
     if (name in this.app.resources) return this.app.resources[name];
+    const ctrl = this.app.controlsByName[name];
+    if (ctrl) {
+      return ctrl.templateName === 'screen'
+        ? { __screenName: ctrl.name, __control: ctrl, Name: ctrl.name }
+        : { __control: ctrl, __scope: {} };
+    }
     return undefined;
   }
 
@@ -918,7 +1028,12 @@ export class PowerAppRuntime {
       }
       return { __appParent: true, Width: this.viewportWidth, Height: this.viewportHeight };
     }
-    if (name === 'ThisItem') return scope.thisItem ?? {};
+    if (name === 'ThisItem') {
+      if (scope.thisItem && scope.isSelected !== undefined) {
+        return { ...scope.thisItem, IsSelected: scope.isSelected };
+      }
+      return scope.thisItem ?? {};
+    }
     if (name === 'ThisRecord') return scope.thisRecord ?? scope.thisItem ?? {};
     if (name === 'App') {
       const appObj: Record<string, unknown> = {
@@ -927,6 +1042,7 @@ export class PowerAppRuntime {
         Height: this.app.metadata.scaleToFit ? this.app.metadata.height : this.viewportHeight,
         DesignWidth: this.app.metadata.width,
         DesignHeight: this.app.metadata.height,
+        SizeBreakpoints: this.getScreenSizeBreakpoints().map((n) => ({ Value: n })),
         MinScreenWidth: this.app.appControl?.rules['MinScreenWidth']
           ? toNumber(this.evalScript(this.app.appControl.rules['MinScreenWidth']))
           : 320,
@@ -1061,8 +1177,15 @@ export class PowerAppRuntime {
         if (prop === 'TemplateHeight' && scope.templateHeight !== undefined) return scope.templateHeight;
       }
       const val = this.evalControlProp(ctrl, prop, ctrlScope);
-      if (val === undefined && compDef) {
-        return this.evalControlProp(compDef, prop, ctrlScope);
+      if (val !== undefined) return val;
+      const resolvedCompDef = compDef ?? this.app.components[ctrl.templateName];
+      if (resolvedCompDef) {
+        return this.evalControlProp(resolvedCompDef, prop, {
+          selfControl: resolvedCompDef,
+          parentControl: ctrl,
+          componentInstance: ctrl,
+          componentDefName: resolvedCompDef.name,
+        });
       }
       return val;
     }
@@ -1125,6 +1248,36 @@ export class PowerAppRuntime {
     return updates;
   }
 
+  private hasAnyLiveState(ctrl: ControlNode): boolean {
+    if (this.controlStates[ctrl.name] && Object.keys(this.controlStates[ctrl.name]).length > 0) return true;
+    return ctrl.children.some((ch) => this.hasAnyLiveState(ch));
+  }
+
+  private isFormUnsaved(formCtrl: ControlNode): boolean {
+    return formCtrl.children.some((ch) => this.hasAnyLiveState(ch));
+  }
+
+  private validateForm(formCtrl: ControlNode, scope: EvalScope = {}): { valid: boolean; missingFields: string[] } {
+    const formItem = this.evalControlProp(formCtrl, 'Item', scope);
+    const cardScope: EvalScope = {
+      ...scope,
+      parentControl: formCtrl,
+      thisItem: formItem && typeof formItem === 'object' ? (formItem as Record<string, unknown>) : scope.thisItem,
+    };
+    const missingFields: string[] = [];
+    for (const child of formCtrl.children) {
+      const tpl = child.templateName.toLowerCase();
+      if (tpl !== 'typeddatacard' && tpl !== 'datacard') continue;
+      const req = toBool(this.evalControlProp(child, 'Required', cardScope));
+      if (!req) continue;
+      const upd = 'Update' in child.rules ? this.evalControlProp(child, 'Update', { ...cardScope, parentControl: child }) : undefined;
+      if (isBlankValue(upd)) {
+        missingFields.push(toStringVal(this.evalControlProp(child, 'DataField', cardScope)) || child.name);
+      }
+    }
+    return { valid: missingFields.length === 0, missingFields };
+  }
+
   private resetSubtreeStates(ctrl: ControlNode): void {
     delete this.controlStates[ctrl.name];
     for (const ch of ctrl.children) this.resetSubtreeStates(ch);
@@ -1170,6 +1323,27 @@ export class PowerAppRuntime {
           if (low === 'ampm' || low === 'ampmshort') return [{ Value: 'AM' }, { Value: 'PM' }];
           if (low === 'isclock24') return true;
         }
+      }
+
+      if (target && typeof target === 'object' && '__control' in (target as any)) {
+        const ctrl = (target as any).__control as ControlNode;
+        const compDef = (target as any).__compDef ?? this.app.components[ctrl.templateName];
+        const behaviorRule = ctrl.rules[action] ?? compDef?.rules[action];
+        if (behaviorRule) {
+          const behaviorScope: EvalScope = compDef
+            ? {
+                ...scope,
+                selfControl: ctrl,
+                parentControl: ctrl,
+                componentInstance: ctrl,
+                componentDefName: compDef.name,
+              }
+            : { ...scope, selfControl: ctrl };
+          const res = this.evalScript(behaviorRule, behaviorScope);
+          this.invalidateAndNotify();
+          return res;
+        }
+        return undefined;
       }
 
       const connectorName =
@@ -1341,6 +1515,14 @@ export class PowerAppRuntime {
       case 'submitform': {
         const f = this.resolveFormControl(args[0], scope);
         if (!f) return false;
+        this.formSubmitted.add(f.name);
+        const validation = this.validateForm(f, scope);
+        if (!validation.valid) {
+          this.invalidateAndNotify();
+          this.triggerBehavior(f, 'OnFailure', scope);
+          return false;
+        }
+        this.formSubmitted.delete(f.name);
         const dsRule = this.getRawRule(f, 'DataSource');
         const dsName = dsRule ? dsRule.trim() : '';
         const updates = this.collectFormUpdates(f, scope);
@@ -1374,6 +1556,86 @@ export class PowerAppRuntime {
         this.propCache.clear();
         this.triggerBehavior(f, 'OnSuccess', scope);
         return true;
+      }
+
+      case 'savedata': {
+        const key = toStringVal(args[1] ? ev(1) : 'default').trim() || 'default';
+        const payload = JSON.stringify(ev(0));
+        this.savedDataMemory[key] = payload;
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(`powerapp-preview-savedata::${this.app.metadata.name}::${key}`, payload);
+          }
+        } catch {
+          // ignore storage quota
+        }
+        return true;
+      }
+
+      case 'loaddata': {
+        const target = this.resolveTargetTable(args[0], scope);
+        const key = toStringVal(args[1] ? ev(1) : 'default').trim() || 'default';
+        let raw = this.savedDataMemory[key];
+        if (!raw) {
+          try {
+            if (typeof localStorage !== 'undefined') {
+              raw = localStorage.getItem(`powerapp-preview-savedata::${this.app.metadata.name}::${key}`) ?? '';
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (!raw) return false;
+        try {
+          const parsed = JSON.parse(raw);
+          if (target) {
+            if (Array.isArray(parsed)) {
+              target.rows.splice(0, target.rows.length, ...parsed);
+            } else if (parsed && typeof parsed === 'object') {
+              target.rows.splice(0, target.rows.length, parsed as Record<string, unknown>);
+            }
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      case 'cleardata': {
+        const key = args[0] ? toStringVal(ev(0)).trim() : '';
+        if (key) {
+          delete this.savedDataMemory[key];
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.removeItem(`powerapp-preview-savedata::${this.app.metadata.name}::${key}`);
+            }
+          } catch {
+            // ignore
+          }
+        } else {
+          this.savedDataMemory = {};
+          try {
+            if (typeof localStorage !== 'undefined') {
+              const prefix = `powerapp-preview-savedata::${this.app.metadata.name}::`;
+              for (const k of Object.keys(localStorage)) {
+                if (k.startsWith(prefix)) localStorage.removeItem(k);
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        return true;
+      }
+
+      case 'guid':
+        return args.length === 0 ? generateUuidV4() : toStringVal(ev(0));
+
+      case 'validate': {
+        if (args.length >= 3) {
+          return isBlankValue(ev(2)) ? 'Value is required.' : '';
+        }
+        return undefined;
       }
 
       case 'datasourceinfo': {
@@ -1415,7 +1677,7 @@ export class PowerAppRuntime {
 
       case 'choices': {
         const arg0 = args[0];
-        if (arg0?.type === 'Member' && arg0.object.type === 'Identifier') {
+        if (arg0?.type === 'Member' && (arg0.object.type === 'Identifier' || arg0.object.type === 'GlobalRef')) {
           const dsName = arg0.object.name;
           const colName = arg0.property;
           const rows = this.dataSources[dsName] ?? this.collections[dsName] ?? [];
@@ -2166,12 +2428,16 @@ export class PowerAppRuntime {
         return encodeURIComponent(toStringVal(ev(0)));
       case 'plaintext':
         return toStringVal(ev(0)).replace(/<[^>]+>/g, '');
-      case 'json':
+      case 'json': {
         try {
-          return JSON.stringify(ev(0));
+          const val = ev(0);
+          const fmt = args[1] ? toStringVal(ev(1)).toLowerCase() : '';
+          const prepared = fmt.includes('ignorebinarydata') ? stripBinaryStrings(val) : val;
+          return JSON.stringify(prepared, null, fmt.includes('indentfour') ? 4 : undefined);
         } catch {
           return '{}';
         }
+      }
       case 'parsejson':
         try {
           return JSON.parse(toStringVal(ev(0)));
