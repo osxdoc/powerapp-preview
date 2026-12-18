@@ -19,6 +19,7 @@ interface ControlRendererProps {
   control: ControlNode;
   scope: EvalScope;
   inFlexContainer?: boolean;
+  forcedWidth?: number;
 }
 
 export function normalizeTemplateKind(ctrl: ControlNode): string {
@@ -81,6 +82,7 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
   control,
   scope,
   inFlexContainer = false,
+  forcedWidth,
 }) => {
   const [hover, setHover] = useState(false);
   const [pressed, setPressed] = useState(false);
@@ -754,14 +756,21 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
   // --- TOGGLE ---
   if (kind === 'toggle') {
     const checked = Boolean(runtime.evalControlProp(control, 'Value', scope));
+    const showLabel = evalBool(runtime, control, 'ShowLabel', scope, true);
+    const textPos = evalStr(runtime, control, 'TextPosition', scope, 'right').toLowerCase();
     const trueText = evalStr(runtime, control, 'TrueText', scope, 'On');
     const falseText = evalStr(runtime, control, 'FalseText', scope, 'Off');
     const trueFill = evalColor(runtime, control, 'TrueFill', scope, '#2563eb');
     const falseFill = evalColor(runtime, control, 'FalseFill', scope, '#94a3b8');
+    const ctrlH = evalNum(runtime, control, 'Height', scope, 36);
+    const trackH = Math.min(22, Math.max(16, ctrlH - 10));
+    const trackW = Math.round(trackH * 1.85);
+    const knob = trackH - 4;
 
     return (
       <div
         title={tooltip || undefined}
+        {...mouseHandlers}
         onClick={() => {
           if (displayMode !== 'edit') return;
           const next = !checked;
@@ -775,16 +784,20 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
         style={{
           ...style,
           display: 'flex',
+          flexDirection: textPos === 'left' ? 'row-reverse' : 'row',
           alignItems: 'center',
-          gap: 10,
+          justifyContent: textPos === 'left' ? 'space-between' : 'flex-start',
+          gap: 8,
+          overflow: 'hidden',
+          opacity: displayMode === 'disabled' ? 0.6 : 1,
           cursor: displayMode === 'edit' ? 'pointer' : 'default',
         }}
       >
         <div
           style={{
-            width: 44,
-            height: 24,
-            borderRadius: 12,
+            width: trackW,
+            height: trackH,
+            borderRadius: trackH / 2,
             backgroundColor: checked ? trueFill : falseFill,
             position: 'relative',
             transition: 'background-color 150ms',
@@ -793,19 +806,30 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
         >
           <div
             style={{
-              width: 18,
-              height: 18,
+              width: knob,
+              height: knob,
               borderRadius: '50%',
               backgroundColor: '#ffffff',
               position: 'absolute',
-              top: 3,
-              left: checked ? 23 : 3,
+              top: 2,
+              left: checked ? trackW - knob - 2 : 2,
               transition: 'left 150ms',
               boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
             }}
           />
         </div>
-        <span>{checked ? trueText : falseText}</span>
+        {showLabel && (
+          <span
+            style={{
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              minWidth: 0,
+            }}
+          >
+            {checked ? trueText : falseText}
+          </span>
+        )}
       </div>
     );
   }
@@ -1228,8 +1252,9 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
     // Resolve Form Item / Mode or DataCard Default context for children (e.g. Parent.Default)
     let childScope: EvalScope = { ...scope, parentControl: control };
     if (kind === 'form') {
-      const formMode = toStringVal(runtime.evalControlProp(control, 'Mode', scope)).toLowerCase();
-      if (formMode === 'new') {
+      const formModeVal = runtime.evalControlProp(control, 'Mode', scope);
+      const formModeStr = toStringVal(formModeVal).toLowerCase();
+      if (formModeVal === 1 || formModeStr === '1' || formModeStr === 'new') {
         childScope = { ...childScope, thisItem: {}, thisRecord: {} };
       } else {
         const formItem = runtime.evalControlProp(control, 'Item', scope);
@@ -1243,14 +1268,51 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
       }
     }
 
+    const effectiveCardWidth =
+      kind === 'datacard' ? (forcedWidth ?? evalNum(runtime, control, 'Width', scope, 150)) : undefined;
+    if (kind === 'datacard' && effectiveCardWidth !== undefined) {
+      childScope = { ...childScope, parentWidth: effectiveCardWidth };
+    }
+
     const sortedChildren = control.children
       .slice()
       .sort((a, b) =>
         kind === 'form'
           ? evalNum(runtime, a, 'Y', childScope, 0) - evalNum(runtime, b, 'Y', childScope, 0) ||
             evalNum(runtime, a, 'X', childScope, 0) - evalNum(runtime, b, 'X', childScope, 0)
-          : evalNum(runtime, a, 'ZIndex', scope, 1) - evalNum(runtime, b, 'ZIndex', scope, 1)
+          : evalNum(runtime, a, 'ZIndex', childScope, 1) - evalNum(runtime, b, 'ZIndex', childScope, 1)
       );
+
+    // Form grid calculation: honor NumberOfColumns and DataCard.WidthFit
+    const numCols = kind === 'form' ? Math.max(1, Math.round(evalNum(runtime, control, 'NumberOfColumns', scope, 1))) : 1;
+    const formWidth = kind === 'form' ? evalNum(runtime, control, 'Width', scope, 400) : 0;
+    const rowCardCounts = new Map<number, number>();
+    if (kind === 'form') {
+      for (const ch of sortedChildren) {
+        if (!evalBool(runtime, ch, 'Visible', childScope, true)) continue;
+        const rowY = Math.round(evalNum(runtime, ch, 'Y', childScope, 0));
+        rowCardCounts.set(rowY, (rowCardCounts.get(rowY) || 0) + 1);
+      }
+    }
+
+    // Prevent vertical clipping on DataCard child labels (e.g. AutoHeight captions under values)
+    let boxStyle: React.CSSProperties = style;
+    if (kind === 'datacard') {
+      let maxChildBottom = 0;
+      for (const ch of sortedChildren) {
+        if (!evalBool(runtime, ch, 'Visible', childScope, true)) continue;
+        const cy = evalNum(runtime, ch, 'Y', childScope, 0);
+        const chH = evalNum(runtime, ch, 'Height', childScope, 24);
+        maxChildBottom = Math.max(maxChildBottom, cy + chH);
+      }
+      const minH = evalNum(runtime, control, 'Height', scope, 50);
+      boxStyle = {
+        ...style,
+        width: effectiveCardWidth,
+        height: Math.max(minH, maxChildBottom + 4),
+      };
+    }
+
     const overflowX = evalStr(runtime, control, 'LayoutOverflowX', scope, kind === 'form' ? 'auto' : 'hidden').toLowerCase();
     const overflowY = evalStr(runtime, control, 'LayoutOverflowY', scope, kind === 'form' ? 'auto' : 'hidden').toLowerCase();
 
@@ -1259,10 +1321,10 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
         title={tooltip || undefined}
         onClick={handleSelectClick}
         style={{
-          ...style,
+          ...boxStyle,
           padding: 0,
-          overflowX: overflowX === 'auto' || overflowX === 'scroll' ? 'auto' : 'hidden',
-          overflowY: overflowY === 'auto' || overflowY === 'scroll' ? 'auto' : 'hidden',
+          overflowX: kind === 'datacard' ? 'visible' : overflowX === 'auto' || overflowX === 'scroll' ? 'auto' : 'hidden',
+          overflowY: kind === 'datacard' ? 'visible' : overflowY === 'auto' || overflowY === 'scroll' ? 'auto' : 'hidden',
           ...(kind === 'form'
             ? {
                 display: 'flex',
@@ -1283,15 +1345,27 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
               : {}),
         }}
       >
-        {sortedChildren.map((ch) => (
-          <ControlRenderer
-            key={ch.id}
-            runtime={runtime}
-            control={ch}
-            scope={childScope}
-            inFlexContainer={kind === 'form' || isAutoLayout}
-          />
-        ))}
+        {sortedChildren.map((ch) => {
+          let cardForcedWidth: number | undefined;
+          if (kind === 'form') {
+            const widthFit = evalBool(runtime, ch, 'WidthFit', childScope, false);
+            if (widthFit || numCols === 1) {
+              const rowY = Math.round(evalNum(runtime, ch, 'Y', childScope, 0));
+              const countInRow = Math.max(1, rowCardCounts.get(rowY) || 1);
+              cardForcedWidth = Math.floor(formWidth / countInRow);
+            }
+          }
+          return (
+            <ControlRenderer
+              key={ch.id}
+              runtime={runtime}
+              control={ch}
+              scope={childScope}
+              inFlexContainer={kind === 'form' || isAutoLayout}
+              forcedWidth={cardForcedWidth}
+            />
+          );
+        })}
       </div>
     );
   }

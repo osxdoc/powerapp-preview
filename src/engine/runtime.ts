@@ -44,6 +44,7 @@ export interface EvalScope {
   locals?: Record<string, unknown>;
   templateWidth?: number;
   templateHeight?: number;
+  parentWidth?: number;
 }
 
 export const SUPPORTED_FUNCTIONS: ReadonlySet<string> = new Set([
@@ -289,7 +290,7 @@ export class PowerAppRuntime {
   notifications: AppNotification[] = [];
   connectorLogs: ConnectorLogEntry[] = [];
   lastErrors: Record<string, { Message: string }[]> = {};
-  formModes: Record<string, 'edit' | 'new' | 'view'> = {};
+  formModes: Record<string, 0 | 1 | 2> = {};
   formLastSubmit: Record<string, Record<string, unknown>> = {};
   urlParams: Record<string, string> = {};
   isConnected = true;
@@ -703,9 +704,13 @@ export class PowerAppRuntime {
     // Form control runtime properties
     if (tpl === 'form' || tpl === 'formviewer') {
       if (propName === 'Mode') {
-        if (this.formModes[control.name]) return this.formModes[control.name];
+        if (this.formModes[control.name] !== undefined) return this.formModes[control.name];
         const defModeRule = this.getRawRule(control, 'DefaultMode');
-        return defModeRule ? toStringVal(this.evalScript(defModeRule, { ...scope, selfControl: control })).toLowerCase() : 'edit';
+        if (!defModeRule) return 0;
+        const evalDef = this.evalScript(defModeRule, { ...scope, selfControl: control });
+        if (evalDef === 1 || String(evalDef).toLowerCase() === 'new') return 1;
+        if (evalDef === 2 || String(evalDef).toLowerCase() === 'view') return 2;
+        return 0;
       }
       if (propName === 'LastSubmit') return this.formLastSubmit[control.name] ?? {};
       if (propName === 'Valid') return true;
@@ -1051,6 +1056,7 @@ export class PowerAppRuntime {
       const compDef = (obj as any).__compDef as ControlNode | undefined;
       const ctrlScope = ((obj as any).__scope || {}) as EvalScope;
       if ((obj as any).__isParent) {
+        if (prop === 'Width' && scope.parentWidth !== undefined) return scope.parentWidth;
         if (prop === 'TemplateWidth' && scope.templateWidth !== undefined) return scope.templateWidth;
         if (prop === 'TemplateHeight' && scope.templateHeight !== undefined) return scope.templateHeight;
       }
@@ -1309,7 +1315,7 @@ export class PowerAppRuntime {
       case 'newform': {
         const f = this.resolveFormControl(args[0], scope);
         if (f) {
-          this.formModes[f.name] = 'new';
+          this.formModes[f.name] = 1;
           this.resetSubtreeStates(f);
         }
         return undefined;
@@ -1317,14 +1323,14 @@ export class PowerAppRuntime {
       case 'editform': {
         const f = this.resolveFormControl(args[0], scope);
         if (f) {
-          this.formModes[f.name] = 'edit';
+          this.formModes[f.name] = 0;
           this.resetSubtreeStates(f);
         }
         return undefined;
       }
       case 'viewform': {
         const f = this.resolveFormControl(args[0], scope);
-        if (f) this.formModes[f.name] = 'view';
+        if (f) this.formModes[f.name] = 2;
         return undefined;
       }
       case 'resetform': {
@@ -1343,7 +1349,7 @@ export class PowerAppRuntime {
         let saved: Record<string, unknown> = { ...updates };
 
         if (Array.isArray(rows)) {
-          if (mode === 'new') {
+          if (mode === 1 || mode === 'new') {
             const maxId = rows.reduce((m, r) => Math.max(m, toNumber(getFieldCI(r, 'ID'))), 0);
             saved = { ID: maxId + 1, Created: new Date().toISOString(), Modified: new Date().toISOString(), ...updates };
             rows.push(saved);
@@ -1371,9 +1377,15 @@ export class PowerAppRuntime {
       }
 
       case 'datasourceinfo': {
-        const dsName = args[0]?.type === 'Identifier' ? args[0].name : toStringVal(ev(0));
+        const dsName =
+          args[0]?.type === 'Identifier' || args[0]?.type === 'GlobalRef' ? args[0].name : toStringVal(ev(0));
         const infoType = toStringVal(ev(1)).toLowerCase();
-        const colName = args.length >= 3 ? toStringVal(ev(2)) : '';
+        const colName =
+          args.length >= 3
+            ? args[2]?.type === 'Identifier'
+              ? args[2].name
+              : toStringVal(ev(2))
+            : '';
         const schema = this.app.dataSources.find((d) => d.name.toLowerCase() === dsName.toLowerCase());
         const col = colName
           ? schema?.columns.find((c) => c.name.toLowerCase() === colName.toLowerCase())

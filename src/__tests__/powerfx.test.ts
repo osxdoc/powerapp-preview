@@ -223,9 +223,12 @@ describe('Power Fx Engine', () => {
     expect(rt.dataSources.Tasks[0].Title).toBe('Updated Task');
 
     rt.evalScript('ViewForm(frm_Edit)');
-    expect(rt.evalControlProp(formCtrl, 'Mode')).toBe('view');
+    expect(rt.evalControlProp(formCtrl, 'Mode')).toBe(2);
+    expect(rt.evalScript('frm_Edit.Mode = 2')).toBe(true);
 
-    rt.evalScript('NewForm(frm_Edit); SubmitForm(frm_Edit)');
+    rt.evalScript('NewForm(frm_Edit)');
+    expect(rt.evalScript('frm_Edit.Mode = 1')).toBe(true);
+    rt.evalScript('SubmitForm(frm_Edit)');
     expect(rt.dataSources.Tasks.length).toBe(3);
     expect(rt.dataSources.Tasks[2].ID).toBe(3);
 
@@ -378,6 +381,17 @@ describe('Power Fx Engine', () => {
     expect(normalizeTemplateKind(tglClassic)).toBe('toggle');
     expect(Number(rt.evalControlProp(tglClassic, 'Width'))).toBeGreaterThan(250);
     expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.DisplayName, "TokenKey")')).toBe('Token Key');
+    expect(
+      rt.evalScript('DataSourceInfo([@LayoutTokens], DataSourceInfo.DisplayName, TokenKey)', {
+        thisItem: { TokenKey: 'some_value' },
+      })
+    ).toBe('Token Key');
+    expect(
+      rt.evalScript('Parent.Width - 20', {
+        parentControl: tglClassic,
+        parentWidth: 420,
+      })
+    ).toBe(400);
     expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.MaxLength, "TokenKey")')).toBe(255);
     expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.Required, "TokenKey")')).toBe(false);
     expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.EditPermission)')).toBe(true);

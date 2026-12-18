@@ -519,9 +519,13 @@ export const POWER_APPS_ENUMS: Record<string, any> = {
     Filled: 'filled',
   },
   FormMode: {
-    Edit: 'edit',
-    New: 'new',
-    View: 'view',
+    Edit: 0,
+    New: 1,
+    View: 2,
+  },
+  TextPosition: {
+    Left: 'left',
+    Right: 'right',
   },
   DataSourceInfo: {
     MaxLength: 'maxlength',
