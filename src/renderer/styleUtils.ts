@@ -57,6 +57,16 @@ export function evalColor(
   return fallback;
 }
 
+function relativeLuminance(cssColor: string): number | null {
+  const c = parseColorString(cssColor);
+  if (!c || c.a <= 0.05) return null;
+  const toLin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLin(c.r) + 0.7152 * toLin(c.g) + 0.0722 * toLin(c.b);
+}
+
 export function mapHorizontalAlign(align: string): React.CSSProperties['textAlign'] {
   switch (align.toLowerCase()) {
     case 'center':
@@ -133,7 +143,17 @@ export function computeBaseBoxStyle(
   };
 
   const fill = pickColor('Fill', 'DisabledFill', 'HoverFill', 'PressedFill', 'transparent');
-  const color = pickColor('Color', 'DisabledColor', 'HoverColor', 'PressedColor', '#111827');
+  let color = pickColor('Color', 'DisabledColor', 'HoverColor', 'PressedColor', '#111827');
+  if (interactiveState === 'hover' && fill !== 'transparent') {
+    const lumFill = relativeLuminance(fill);
+    const lumColor = relativeLuminance(color);
+    if (lumFill !== null && lumColor !== null) {
+      const ratio = (Math.max(lumFill, lumColor) + 0.05) / (Math.min(lumFill, lumColor) + 0.05);
+      if (ratio < 1.8) {
+        color = lumFill > 0.5 ? '#1d4ed8' : '#ffffff';
+      }
+    }
+  }
   const borderColor = pickColor('BorderColor', 'DisabledBorderColor', 'HoverBorderColor', 'PressedBorderColor', 'transparent');
 
   const borderThickness = evalNum(rt, ctrl, 'BorderThickness', scope, 0);

@@ -314,12 +314,12 @@ function inferLookupValue(hint: LookupHint, appWidth = 1366): string {
     return k.includes('mono') ? 'monospace' : 'Open Sans';
   }
 
-  // 3. Font size
+  // 3. Font size (realistic PowerApps pt sizes)
   if (prop === 'size' || k.startsWith('fsz_')) {
-    if (k.includes('hd') || k.includes('title')) return '18';
-    if (k.includes('lbl_mobil')) return '11';
+    if (k.includes('hd') || k.includes('title')) return '14';
+    if (k.includes('lbl_mobil')) return '10';
     if (k.includes('lbl') || k.includes('small')) return '9';
-    return '14';
+    return '11';
   }
 
   // 4a. Widths
@@ -385,6 +385,17 @@ function makeAvatarSvg(initials: string, idx: number): string {
   );
 }
 
+const COLOR_SWATCHES: ReadonlyArray<{ name: string; hex: string; r: number; g: number; b: number }> = [
+  { name: 'Navy', hex: '#05164d', r: 5, g: 22, b: 77 },
+  { name: 'Royal Blue', hex: '#2563eb', r: 37, g: 99, b: 235 },
+  { name: 'Teal', hex: '#0891b2', r: 8, g: 145, b: 178 },
+  { name: 'Green', hex: '#16a34a', r: 22, g: 163, b: 74 },
+  { name: 'Amber', hex: '#d97706', r: 217, g: 119, b: 6 },
+  { name: 'Red', hex: '#dc2626', r: 220, g: 38, b: 38 },
+  { name: 'Violet', hex: '#7c3aed', r: 124, g: 58, b: 237 },
+  { name: 'Slate', hex: '#475569', r: 71, g: 85, b: 105 },
+];
+
 function generateColumnValue(
   col: DataColumnSchema,
   rowIndex: number,
@@ -447,6 +458,10 @@ function generateColumnValue(
   }
 
   if (col.type === 'integer' || col.type === 'number') {
+    const swatch = COLOR_SWATCHES[rowIndex % COLOR_SWATCHES.length];
+    if (n === 'red') return swatch.r;
+    if (n === 'green') return swatch.g;
+    if (n === 'blue') return swatch.b;
     if (n.includes('sequence') || n.includes('order') || n.includes('index')) return rowIndex + 1;
     if (n.includes('price') || n.includes('preis') || n.includes('amount') || n.includes('betrag') || n.includes('cost') || n.includes('budget')) {
       return Number(((rowIndex + 1) * 149.5).toFixed(2));
@@ -456,6 +471,13 @@ function generateColumnValue(
     if (n.includes('year') || n.includes('jahr')) return 2026 - (rowIndex % 3);
     if (n.includes('qty') || n.includes('quantity') || n.includes('menge') || n.includes('count')) return (rowIndex % 8) + 1;
     return (rowIndex + 1) * 10;
+  }
+
+  if (n === 'hex' || n === 'hexcolor' || n === 'colorhex') {
+    return COLOR_SWATCHES[rowIndex % COLOR_SWATCHES.length].hex;
+  }
+  if (n === 'colorname') {
+    return COLOR_SWATCHES[rowIndex % COLOR_SWATCHES.length].name;
   }
 
   // Use formula-discovered literal pool when appropriate (e.g. Status, Category, Type)
@@ -922,7 +944,7 @@ export function synthesizeMockDatabase(
           }
         }
 
-        // Filter(src, Col = "Val") -> capture domain literals
+        // Filter(src, Col = "Val") -> capture domain literals + cross-table joins Filter(src, Col = rec.OtherCol)
         if (fnName === 'filter' && node.args[0].type === 'Identifier') {
           const rawSrc = node.args[0].name;
           const resolvedSrc = aliasToSource.get(rawSrc) || (dsNames.has(rawSrc) ? rawSrc : null);
@@ -934,6 +956,23 @@ export function synthesizeMockDatabase(
                   literalHints.push({ sourceName: resolvedSrc, column: sub.left.name, value: sub.right.value });
                 } else if (sub.right.type === 'Identifier' && sub.left.type === 'String' && sub.left.value) {
                   literalHints.push({ sourceName: resolvedSrc, column: sub.right.name, value: sub.left.value });
+                } else if (sub.left.type === 'Identifier' && sub.right.type === 'Member') {
+                  const leftCol = sub.left.name;
+                  const otherCol = sub.right.property;
+                  if (
+                    leftCol.toLowerCase() !== otherCol.toLowerCase() &&
+                    dsByName.get(resolvedSrc)?.columns.some((c) => c.name.toLowerCase() === leftCol.toLowerCase())
+                  ) {
+                    for (const toSrc of findSourcesWithColumn(otherCol)) {
+                      if (toSrc !== resolvedSrc) {
+                        const rk = `${resolvedSrc}.${leftCol}->${toSrc}.${otherCol}`;
+                        if (!relationKeySet.has(rk)) {
+                          relationKeySet.add(rk);
+                          relations.push({ fromSource: resolvedSrc, fromColumn: leftCol, toSource: toSrc, toColumn: otherCol });
+                        }
+                      }
+                    }
+                  }
                 }
               }
             });
@@ -999,14 +1038,33 @@ export function synthesizeMockDatabase(
       }
 
       const rows: Record<string, unknown>[] = [];
+      const firstHint = dedup.values().next().value;
+      const descCol = firstHint
+        ? ds.columns.find(
+            (c) =>
+              c.name.toLowerCase().includes('description') &&
+              c.name !== firstHint.keyCol &&
+              c.name !== firstHint.valCol &&
+              c.name !== 'Title'
+          )
+        : undefined;
       let id = 1;
       for (const h of dedup.values()) {
-        rows.push({
+        const row: Record<string, unknown> = {
           ID: id++,
           Title: h.keyVal,
           [h.keyCol]: h.keyVal,
           [h.valCol]: inferLookupValue(h, app.metadata.width),
-        });
+        };
+        if (descCol) {
+          row[descCol.name] =
+            h.keyVal
+              .replace(/^[a-z]{2,4}_/i, '')
+              .replace(/([a-z])([A-Z])/g, '$1 $2')
+              .replace(/_/g, ' ')
+              .trim() || h.keyVal;
+        }
+        rows.push(row);
       }
       dsMap[ds.name] = rows;
       continue;
