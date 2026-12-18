@@ -409,9 +409,11 @@ export async function loadMsapp(input: ArrayBuffer | Uint8Array | Blob | File, f
   const components: Record<string, ControlNode> = {};
   const controlsByName: Record<string, ControlNode> = {};
 
-  const indexTree = (node: ControlNode) => {
-    controlsByName[node.name] = node;
-    for (const ch of node.children) indexTree(ch);
+  const indexTree = (node: ControlNode, overwrite = true) => {
+    if (overwrite || !(node.name in controlsByName)) {
+      controlsByName[node.name] = node;
+    }
+    for (const ch of node.children) indexTree(ch, overwrite);
   };
 
   const controlFiles = Array.from(fileIndex.entries())
@@ -439,6 +441,10 @@ export async function loadMsapp(input: ArrayBuffer | Uint8Array | Blob | File, f
 
     if (normPath.toLowerCase().startsWith('components/') || node.isComponentDefinition) {
       components[node.name] = node;
+      if (node.templateName && node.templateName !== node.name) {
+        components[node.templateName] = node;
+      }
+      indexTree(node, false);
       continue;
     }
 
