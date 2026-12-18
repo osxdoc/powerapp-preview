@@ -3,6 +3,8 @@ import { PowerAppRuntime } from '../engine/runtime';
 import type { ParsedApp } from '../msapp/types';
 import { colorToCss } from '../engine/enums';
 import { analyzeAppCompatibility } from '../utils/diagnostics';
+import { synthesizeMockDatabase } from '../mock/synthesizer';
+import { normalizeTemplateKind } from '../renderer/ControlRenderer';
 
 function createMinimalApp(): ParsedApp {
   const scrMain = {
@@ -231,5 +233,166 @@ describe('Power Fx Engine', () => {
     const report = analyzeAppCompatibility(app);
     expect(report.unknownControls).toEqual([{ name: 'pcf_CustomMap', templateName: 'CustomPcfMap' }]);
     expect(report.unsupportedFunctions).toEqual([{ name: 'CustomMagicFunc', count: 1 }]);
+  });
+
+  it('supports Canvas Components (GUID indexing, App.DesignWidth, ActiveScreen equality), DataSourceInfo, toggleSwitch, and width token synthesis', () => {
+    const app = createMinimalApp();
+    app.metadata.width = 1366;
+    app.metadata.height = 768;
+
+    const scrHome = app.screens[0];
+    scrHome.name = 'scrHome';
+    app.controlsByName = { scrHome };
+
+    const compGuid = 'comp-guid-0001';
+    const galNav = {
+      id: '101',
+      name: 'galNav',
+      templateName: 'gallery',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'AppNavHeader',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        Items: 'AppNavHeader.NavItems',
+        Width: 'App.DesignWidth',
+        TemplateSize: 'galNav.Width / CountRows(galNav.AllItems)',
+      },
+      children: [] as any[],
+    };
+    const btnNav = {
+      id: '102',
+      name: 'btnNav',
+      templateName: 'button',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'galNav',
+      publishOrderIndex: 1,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        Text: 'ThisItem.Label',
+        Color: 'If(ThisItem.Target = App.ActiveScreen, Color.Black, Color.White)',
+      },
+      children: [],
+    };
+    galNav.children.push(btnNav);
+
+    const compDef = {
+      id: '100',
+      name: 'AppNavHeader',
+      templateName: compGuid,
+      templateId: 'http://microsoft.com/appmagic/Component',
+      variantName: '',
+      styleName: '',
+      parentName: '',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      isComponentDefinition: true,
+      rules: {
+        Width: 'App.DesignWidth',
+        NavItems: 'Table({ Label: "Home", Target: scrHome })',
+      },
+      children: [galNav],
+    };
+    app.components['AppNavHeader'] = compDef;
+    app.components[compGuid] = compDef;
+    app.controlsByName['galNav'] = galNav;
+    app.controlsByName['btnNav'] = btnNav;
+
+    const compInstance = {
+      id: '103',
+      name: 'navHeader_Home',
+      templateName: compGuid,
+      templateId: 'http://microsoft.com/appmagic/Component',
+      variantName: '',
+      styleName: '',
+      parentName: 'scrHome',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        NavItems: 'Table({ Label: "Home", Target: scrHome }, { Label: "Settings", Target: scrSettings })',
+      },
+      children: [],
+    };
+    const tglClassic = {
+      id: '104',
+      name: 'tglClassic',
+      templateName: 'toggleSwitch',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'scrHome',
+      publishOrderIndex: 1,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {
+        Width: 'LookUp(LayoutTokens, TokenKey = "wdt_Panel", TokenValue)',
+      },
+      children: [],
+    };
+    const scrSettings = {
+      id: '5',
+      name: 'scrSettings',
+      templateName: 'screen',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: '',
+      publishOrderIndex: 1,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {},
+      children: [],
+    };
+    scrHome.children.push(compInstance, tglClassic);
+    app.screens.push(scrSettings);
+    app.controlsByName['navHeader_Home'] = compInstance;
+    app.controlsByName['tglClassic'] = tglClassic;
+    app.controlsByName['scrSettings'] = scrSettings;
+    app.dataSources.push({
+      name: 'LayoutTokens',
+      type: 'ConnectedDataSourceInfo',
+      columns: [
+        { name: 'TokenKey', displayName: 'Token Key', type: 'string' },
+        { name: 'TokenValue', displayName: 'Token Value', type: 'string' },
+      ],
+    });
+
+    const synth = synthesizeMockDatabase(app, { FullName: 'Test User', Email: 'test@example.com', Image: '' });
+    const rt = new PowerAppRuntime(app, synth.tables);
+    rt.start();
+
+    // Synthesized width token + toggleSwitch recognition + DataSourceInfo
+    expect(Number(synth.tables.LayoutTokens[0]?.TokenValue)).toBeGreaterThan(250);
+    expect(normalizeTemplateKind(tglClassic)).toBe('toggle');
+    expect(Number(rt.evalControlProp(tglClassic, 'Width'))).toBeGreaterThan(250);
+    expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.DisplayName, "TokenKey")')).toBe('Token Key');
+    expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.MaxLength, "TokenKey")')).toBe(255);
+    expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.Required, "TokenKey")')).toBe(false);
+    expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.EditPermission)')).toBe(true);
+
+    // Component GUID lookup, App.DesignWidth, TemplateSize & App.ActiveScreen comparison
+    const compScope = {
+      parentControl: compInstance,
+      componentInstance: compInstance,
+      componentDefName: 'AppNavHeader',
+    };
+    expect(rt.evalControlProp(galNav, 'Width', compScope)).toBe(1366);
+    expect(rt.evalControlProp(galNav, 'TemplateSize', compScope)).toBe(683);
+    expect(rt.evalScript('scrHome = App.ActiveScreen')).toBe(true);
+    expect(rt.evalScript('scrSettings = App.ActiveScreen')).toBe(false);
+    expect(colorToCss(rt.evalControlProp(btnNav, 'Color', { ...compScope, parentControl: galNav, thisItem: { Label: 'Home', Target: { __screenName: 'scrHome' } } }))).toBe('rgba(0, 0, 0, 1)');
+
+    // Diagnostics sees zero unknownControls and zero unsupportedFunctions
+    const report = analyzeAppCompatibility(app);
+    expect(report.unknownControls).toEqual([]);
+    expect(report.unsupportedFunctions).toEqual([]);
   });
 });

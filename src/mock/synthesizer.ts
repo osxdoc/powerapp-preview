@@ -264,7 +264,7 @@ function buildSyntheticTemplate(
   return lines.join('\n');
 }
 
-function inferLookupValue(hint: LookupHint): string {
+function inferLookupValue(hint: LookupHint, appWidth = 1366): string {
   if (hint.ruleProp.startsWith('Color_#')) {
     return hint.ruleProp.slice('Color_'.length);
   }
@@ -288,6 +288,7 @@ function inferLookupValue(hint: LookupHint): string {
     if (k.includes('icohov')) return '#1d4ed8';
     if (k.includes('ico')) return '#05164d';
     if (k.includes('lstfillhov')) return '#dbeafe';
+    if (k.includes('lstfillcho') || k.includes('fillcho')) return '#dbeafe';
     if (k.includes('lstfnthov')) return '#05164d';
     if (k.includes('lstfnt')) return '#1e293b';
     if (k.includes('fldbrdfoc')) return '#2563eb';
@@ -307,7 +308,9 @@ function inferLookupValue(hint: LookupHint): string {
   }
 
   // 2. Font family
-  if (prop === 'font' || k.startsWith('fnt_')) return 'Open Sans';
+  if (prop === 'font' || k.startsWith('fnt_')) {
+    return k.includes('mono') ? 'monospace' : 'Open Sans';
+  }
 
   // 3. Font size
   if (prop === 'size' || k.startsWith('fsz_')) {
@@ -315,6 +318,19 @@ function inferLookupValue(hint: LookupHint): string {
     if (k.includes('lbl_mobil')) return '11';
     if (k.includes('lbl') || k.includes('small')) return '9';
     return '14';
+  }
+
+  // 4a. Widths
+  if (k.startsWith('wdt_') || k.startsWith('wid_') || k.includes('width') || prop === 'width') {
+    if (k.includes('pnl') || k.includes('panel') || k.includes('col') || k.includes('card')) {
+      return String(appWidth >= 900 ? Math.max(280, Math.floor((appWidth - 106) / 3)) : Math.max(240, Math.floor(appWidth * 0.92)));
+    }
+    if (k.includes('icosmall')) return '26';
+    if (k.includes('ico')) return '36';
+    if (k.includes('btn')) return '120';
+    if (k.includes('lbl')) return '140';
+    if (k.includes('fld') || k.includes('txt')) return '240';
+    return '200';
   }
 
   // 4. Heights / sizes
@@ -965,10 +981,17 @@ export function synthesizeMockDatabase(
     if (hints && hints.length > 0) {
       lookupTableNames.push(ds.name);
       const dedup = new Map<string, LookupHint>();
+      const propPriority = (h: LookupHint) => {
+        if (h.inColorValue) return 3;
+        const p = h.ruleProp.toLowerCase();
+        if (p === 'width' || p === 'height' || p === 'fill' || p === 'color' || p === 'font' || p === 'size' || p === 'htmltext') return 2;
+        if (p === 'x' || p === 'y') return 0;
+        return 1;
+      };
       for (const h of hints) {
         const key = `${h.keyCol.toLowerCase()}::${h.keyVal.toLowerCase()}`;
         const existing = dedup.get(key);
-        if (!existing || (!existing.inColorValue && h.inColorValue)) {
+        if (!existing || propPriority(h) > propPriority(existing)) {
           dedup.set(key, h);
         }
       }
@@ -980,7 +1003,7 @@ export function synthesizeMockDatabase(
           ID: id++,
           Title: h.keyVal,
           [h.keyCol]: h.keyVal,
-          [h.valCol]: inferLookupValue(h),
+          [h.valCol]: inferLookupValue(h, app.metadata.width),
         });
       }
       dsMap[ds.name] = rows;

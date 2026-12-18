@@ -43,7 +43,7 @@ export function normalizeTemplateKind(ctrl: ControlNode): string {
   if (name === 'dropdown' || name === 'moderndropdown' || name.includes('dropdowncanvas')) return 'dropdown';
   if (name === 'combobox' || name === 'moderncombobox' || name.includes('comboboxcanvas')) return 'combobox';
   if (name === 'checkbox' || name.includes('checkboxcanvas')) return 'checkbox';
-  if (name === 'toggle' || name.includes('togglecanvas')) return 'toggle';
+  if (name === 'toggle' || name === 'toggleswitch' || name.includes('togglecanvas')) return 'toggle';
   if (name === 'radio' || name.includes('radiogroup')) return 'radio';
   if (name === 'slider' || name.includes('slidercanvas')) return 'slider';
   if (name === 'datepicker' || name.includes('datepicker')) return 'datepicker';
@@ -162,7 +162,7 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
       componentDefName: compDef.name,
     };
     return (
-      <div style={{ ...style, overflow: 'hidden' }} title={tooltip || undefined}>
+      <div style={{ ...style, padding: 0, overflow: 'hidden' }} title={tooltip || undefined}>
         {compDef.children
           .slice()
           .sort((a, b) => evalNum(runtime, a, 'ZIndex', compScope, 1) - evalNum(runtime, b, 'ZIndex', compScope, 1))
@@ -1245,7 +1245,12 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
 
     const sortedChildren = control.children
       .slice()
-      .sort((a, b) => evalNum(runtime, a, 'ZIndex', scope, 1) - evalNum(runtime, b, 'ZIndex', scope, 1));
+      .sort((a, b) =>
+        kind === 'form'
+          ? evalNum(runtime, a, 'Y', childScope, 0) - evalNum(runtime, b, 'Y', childScope, 0) ||
+            evalNum(runtime, a, 'X', childScope, 0) - evalNum(runtime, b, 'X', childScope, 0)
+          : evalNum(runtime, a, 'ZIndex', scope, 1) - evalNum(runtime, b, 'ZIndex', scope, 1)
+      );
     const overflowX = evalStr(runtime, control, 'LayoutOverflowX', scope, kind === 'form' ? 'auto' : 'hidden').toLowerCase();
     const overflowY = evalStr(runtime, control, 'LayoutOverflowY', scope, kind === 'form' ? 'auto' : 'hidden').toLowerCase();
 
@@ -1258,16 +1263,24 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
           padding: 0,
           overflowX: overflowX === 'auto' || overflowX === 'scroll' ? 'auto' : 'hidden',
           overflowY: overflowY === 'auto' || overflowY === 'scroll' ? 'auto' : 'hidden',
-          ...(isAutoLayout
+          ...(kind === 'form'
             ? {
                 display: 'flex',
-                flexDirection: direction === 'horizontal' ? 'row' : 'column',
-                justifyContent: justify,
-                alignItems,
-                gap,
-                flexWrap: wrap ? 'wrap' : 'nowrap',
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                alignContent: 'flex-start',
+                alignItems: 'flex-start',
               }
-            : {}),
+            : isAutoLayout
+              ? {
+                  display: 'flex',
+                  flexDirection: direction === 'horizontal' ? 'row' : 'column',
+                  justifyContent: justify,
+                  alignItems,
+                  gap,
+                  flexWrap: wrap ? 'wrap' : 'nowrap',
+                }
+              : {}),
         }}
       >
         {sortedChildren.map((ch) => (
@@ -1276,7 +1289,7 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
             runtime={runtime}
             control={ch}
             scope={childScope}
-            inFlexContainer={isAutoLayout}
+            inFlexContainer={kind === 'form' || isAutoLayout}
           />
         ))}
       </div>

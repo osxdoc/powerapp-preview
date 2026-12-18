@@ -50,7 +50,7 @@ export const SUPPORTED_FUNCTIONS: ReadonlySet<string> = new Set([
   'set', 'updatecontext', 'navigate', 'back', 'select', 'reset', 'notify', 'refresh', 'setfocus', 'exit', 'trace',
   'launch', 'concurrent', 'newform', 'editform', 'viewform', 'resetform', 'submitform',
   'if', 'switch', 'and', 'or', 'not', 'blank', 'isblank', 'isempty', 'coalesce', 'iferror', 'iserror',
-  'isblankorerror', 'errors', 'with', 'user', 'param', 'language', 'isnumeric',
+  'isblankorerror', 'errors', 'with', 'user', 'param', 'language', 'isnumeric', 'datasourceinfo',
   'clear', 'clearcollect', 'collect', 'defaults', 'patch', 'remove', 'removeif', 'updateif',
   'filter', 'search', 'lookup', 'groupby', 'ungroup', 'sort', 'sortbycolumns', 'first', 'last', 'firstn', 'lastn',
   'index', 'countrows', 'countif', 'counta', 'distinct', 'forall', 'addcolumns', 'renamecolumns', 'showcolumns',
@@ -175,6 +175,14 @@ function powerFxEquals(a: unknown, b: unknown): boolean {
   }
   if (isColor(a) && isColor(b)) {
     return a.r === b.r && a.g === b.g && a.b === b.b && Math.abs(a.a - b.a) < 0.01;
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    if ('__screenName' in (a as any) && '__screenName' in (b as any)) {
+      return (a as any).__screenName === (b as any).__screenName;
+    }
+    if ('__control' in (a as any) && '__control' in (b as any)) {
+      return (a as any).__control?.name === (b as any).__control?.name;
+    }
   }
   return a === b;
 }
@@ -912,6 +920,8 @@ export class PowerAppRuntime {
         __isApp: true,
         Width: this.app.metadata.scaleToFit ? this.app.metadata.width : this.viewportWidth,
         Height: this.app.metadata.scaleToFit ? this.app.metadata.height : this.viewportHeight,
+        DesignWidth: this.app.metadata.width,
+        DesignHeight: this.app.metadata.height,
         MinScreenWidth: this.app.appControl?.rules['MinScreenWidth']
           ? toNumber(this.evalScript(this.app.appControl.rules['MinScreenWidth']))
           : 320,
@@ -1006,7 +1016,19 @@ export class PowerAppRuntime {
       if (ctrl.templateName === 'screen') {
         return { __screenName: ctrl.name, __control: ctrl, Name: ctrl.name };
       }
-      return { __control: ctrl, __scope: {} };
+      const propagated: EvalScope = {};
+      if (scope.componentInstance && scope.componentDefName) {
+        propagated.componentInstance = scope.componentInstance;
+        propagated.componentDefName = scope.componentDefName;
+      }
+      if (scope.thisItem && scope.parentControl && ctrl.parentName === scope.parentControl.name) {
+        propagated.thisItem = scope.thisItem;
+        propagated.thisRecord = scope.thisRecord;
+        propagated.parentControl = scope.parentControl;
+        propagated.templateWidth = scope.templateWidth;
+        propagated.templateHeight = scope.templateHeight;
+      }
+      return { __control: ctrl, __scope: propagated };
     }
 
     // 11. Fallback: Check ThisItem if present
@@ -1346,6 +1368,37 @@ export class PowerAppRuntime {
         this.propCache.clear();
         this.triggerBehavior(f, 'OnSuccess', scope);
         return true;
+      }
+
+      case 'datasourceinfo': {
+        const dsName = args[0]?.type === 'Identifier' ? args[0].name : toStringVal(ev(0));
+        const infoType = toStringVal(ev(1)).toLowerCase();
+        const colName = args.length >= 3 ? toStringVal(ev(2)) : '';
+        const schema = this.app.dataSources.find((d) => d.name.toLowerCase() === dsName.toLowerCase());
+        const col = colName
+          ? schema?.columns.find((c) => c.name.toLowerCase() === colName.toLowerCase())
+          : undefined;
+        switch (infoType) {
+          case 'displayname':
+            return col?.displayName || colName;
+          case 'maxlength':
+            return 255;
+          case 'minvalue':
+            return 0;
+          case 'maxvalue':
+            return 999999;
+          case 'required':
+            return false;
+          case 'createpermission':
+          case 'readpermission':
+          case 'editpermission':
+          case 'deletepermission':
+            return true;
+          case 'allowedvalues':
+            return [];
+          default:
+            return undefined;
+        }
       }
 
       case 'choices': {

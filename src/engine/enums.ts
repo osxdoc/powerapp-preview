@@ -523,4 +523,16 @@ export const POWER_APPS_ENUMS: Record<string, any> = {
     New: 'new',
     View: 'view',
   },
+  DataSourceInfo: {
+    MaxLength: 'maxlength',
+    DisplayName: 'displayname',
+    Required: 'required',
+    MinValue: 'minvalue',
+    MaxValue: 'maxvalue',
+    CreatePermission: 'createpermission',
+    ReadPermission: 'readpermission',
+    EditPermission: 'editpermission',
+    DeletePermission: 'deletepermission',
+    AllowedValues: 'allowedvalues',
+  },
 };
