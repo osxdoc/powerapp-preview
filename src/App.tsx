@@ -28,7 +28,7 @@ const DEFAULT_USER = {
 };
 
 function mockDbStorageKey(appName: string): string {
-  return `powerapp-preview-mockdb-v3::${appName}`;
+  return `powerapp-preview-mockdb-v4::${appName}`;
 }
 
 export function App() {

@@ -278,6 +278,7 @@ function inferLookupValue(hint: LookupHint, appWidth = 1366): string {
     if (k.includes('warn') || k.includes('err') || k.includes('danger')) return '#dc2626';
     if (k.includes('high') || k.includes('accent')) return '#f59e0b';
     if (k.includes('hdfill') || k.includes('header')) return '#05164d';
+    if (k.includes('scrhdfnt')) return '#0f172a';
     if (k.includes('hdfnt')) return '#ffffff';
     if (k.includes('btnfillhov')) return '#1d4ed8';
     if (k.includes('btnfill')) return '#05164d';
@@ -296,12 +297,13 @@ function inferLookupValue(hint: LookupHint, appWidth = 1366): string {
     if (k.includes('fldbrdhov')) return '#1d4ed8';
     if (k.includes('fldbrd')) return '#cbd5e1';
     if (k.includes('fldfillhov')) return '#eff6ff';
+    if (k.includes('pnlfldfill')) return '#e2e8f0';
     if (k.includes('fldfill')) return '#ffffff';
     if (k.includes('fldfnthov')) return '#0f172a';
     if (k.includes('fldfnt')) return '#0f172a';
     if (k.includes('lblfnt')) return '#475569';
     if (k.includes('pnlbrd')) return '#cbd5e1';
-    if (k.includes('pnlfldfill') || k.includes('pnllstfill') || k.includes('pnlfill')) return '#ffffff';
+    if (k.includes('pnllstfill') || k.includes('pnlfill')) return '#ffffff';
     if (prop.includes('border')) return '#cbd5e1';
     if (prop.includes('fill')) return '#ffffff';
     return '#0f172a';

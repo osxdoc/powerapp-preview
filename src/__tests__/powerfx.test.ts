@@ -334,6 +334,8 @@ describe('Power Fx Engine', () => {
       groupedControls: [],
       rules: {
         Width: 'LookUp(LayoutTokens, TokenKey = "wdt_Panel", TokenValue)',
+        Fill: 'ColorValue(LookUp(LayoutTokens, TokenKey = "clr_PnlFldFill", TokenValue))',
+        Color: 'ColorValue(LookUp(LayoutTokens, TokenKey = "clr_ScrHdFnt", TokenValue))',
       },
       children: [],
     };
@@ -369,8 +371,10 @@ describe('Power Fx Engine', () => {
     const rt = new PowerAppRuntime(app, synth.tables);
     rt.start();
 
-    // Synthesized width token + toggleSwitch recognition + DataSourceInfo
-    expect(Number(synth.tables.LayoutTokens[0]?.TokenValue)).toBeGreaterThan(250);
+    // Synthesized width token, high-contrast tab/header tokens, toggleSwitch & DataSourceInfo
+    expect(Number(synth.tables.LayoutTokens.find((r) => r.TokenKey === 'wdt_Panel')?.TokenValue)).toBeGreaterThan(250);
+    expect(colorToCss(rt.evalControlProp(tglClassic, 'Fill'))).toBe('rgba(226, 232, 240, 1)');
+    expect(colorToCss(rt.evalControlProp(tglClassic, 'Color'))).toBe('rgba(15, 23, 42, 1)');
     expect(normalizeTemplateKind(tglClassic)).toBe('toggle');
     expect(Number(rt.evalControlProp(tglClassic, 'Width'))).toBeGreaterThan(250);
     expect(rt.evalScript('DataSourceInfo(LayoutTokens, DataSourceInfo.DisplayName, "TokenKey")')).toBe('Token Key');
