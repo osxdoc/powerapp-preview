@@ -446,6 +446,7 @@ export const POWER_APPS_ENUMS: Record<string, any> = {
     IgnoreBinaryData: 'ignorebinarydata',
     IgnoreUnsupportedTypes: 'ignoreunsupportedtypes',
     IncludeBinaryData: 'includebinarydata',
+    FlattenValueTables: 'flattenvaluetables',
   },
   Match: {
     Digit: '[0-9]',
@@ -538,5 +539,11 @@ export const POWER_APPS_ENUMS: Record<string, any> = {
     EditPermission: 'editpermission',
     DeletePermission: 'deletepermission',
     AllowedValues: 'allowedvalues',
+  },
+  ScreenSize: {
+    Small: 1,
+    Medium: 2,
+    Large: 3,
+    ExtraLarge: 4,
   },
 };

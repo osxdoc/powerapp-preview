@@ -142,7 +142,7 @@ const ICON_MAP: Record<string, React.ComponentType<any>> = {
   person: User,
   people: Users,
   mail: Mail,
-  message: Mail,
+  message: MessageSquare,
   phone: Phone,
   mobile: Smartphone,
   tablet: Tablet,
