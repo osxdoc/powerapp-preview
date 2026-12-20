@@ -396,13 +396,43 @@ const COLOR_SWATCHES: ReadonlyArray<{ name: string; hex: string; r: number; g: n
   { name: 'Slate', hex: '#475569', r: 71, g: 85, b: 105 },
 ];
 
+const PERSON_COL_KEYWORDS = [
+  'author', 'editor', 'owner', 'assign', 'person', 'manager', 'reserved',
+  'employee', 'requester', 'approver', 'creator', 'createdby', 'modifiedby',
+  'submittedby', 'bookedby', 'requestedby', 'contact', 'mitarbeiter', 'user',
+];
+
+function collectPersonColumnHints(app: ParsedApp): Set<string> {
+  const hints = new Set<string>();
+  const re = /\b([A-Za-z_][A-Za-z0-9_]*)\.(Email|DisplayName|Claims|Department)\b/g;
+  const seen = new Set<ControlNode>();
+  const visit = (node: ControlNode) => {
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    for (const script of Object.values(node.rules || {})) {
+      if (!script) continue;
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(script)) !== null) {
+        hints.add(m[1].toLowerCase());
+      }
+    }
+    for (const ch of node.children || []) visit(ch);
+  };
+  if (app.appControl) visit(app.appControl);
+  for (const scr of app.screens) visit(scr);
+  for (const comp of Object.values(app.components || {})) visit(comp);
+  return hints;
+}
+
 function generateColumnValue(
   col: DataColumnSchema,
   rowIndex: number,
   user: MockUser,
   tableName: string,
   fkValues?: unknown[],
-  literalPool?: string[]
+  literalPool?: string[],
+  personColumnHints?: Set<string>
 ): unknown {
   const n = col.name.toLowerCase();
   const fn = FIRST_NAMES[rowIndex % FIRST_NAMES.length];
@@ -417,13 +447,19 @@ function generateColumnValue(
 
   if (n === 'id') return rowIndex + 1;
 
-  // SharePoint / Dataverse Person object columns (Author, Editor, Owner, AssignedTo)
+  // SharePoint / Dataverse Person object columns (Author, Editor, Owner, AssignedTo, ReservedBy, Employee, ...)
   if (col.type === 'object') {
-    if (n.includes('author') || n.includes('editor') || n.includes('owner') || n.includes('assign') || n.includes('person') || n.includes('manager')) {
+    if (personColumnHints?.has(n) || PERSON_COL_KEYWORDS.some((kw) => n.includes(kw))) {
+      const isCurrent = rowIndex === 0 || rowIndex === 1;
+      const personEmail = isCurrent ? user.Email : email;
+      const personName = isCurrent ? user.FullName : fullName;
       return {
-        DisplayName: rowIndex === 0 ? user.FullName : fullName,
-        Email: rowIndex === 0 ? user.Email : email,
-        Claims: `i:0#.f|membership|${rowIndex === 0 ? user.Email : email}`,
+        DisplayName: personName,
+        Email: personEmail,
+        Claims: `i:0#.f|membership|${personEmail}`,
+        Department: 'IT Operations',
+        JobTitle: isCurrent ? 'Preview User' : 'Team Member',
+        Picture: '',
       };
     }
     if (n.includes('status') || n.includes('choice') || n.includes('category') || n.includes('priority')) {
@@ -1011,6 +1047,7 @@ export function synthesizeMockDatabase(
     return aPri - bPri;
   });
 
+  const personColumnHints = collectPersonColumnHints(app);
   for (const ds of orderedDataSources) {
     if (ds.type === 'ServiceInfo') continue;
     if (ds.staticRows) {
@@ -1170,7 +1207,7 @@ export function synthesizeMockDatabase(
         const litPool =
           literalsByDsCol.get(`${ds.name}::${col.name.toLowerCase()}`) ||
           globalLiteralsByCol.get(col.name.toLowerCase());
-        row[col.name] = generateColumnValue(col, i, user, ds.name, fkVals, litPool);
+        row[col.name] = generateColumnValue(col, i, user, ds.name, fkVals, litPool, personColumnHints);
       }
       if (!('ID' in row)) row.ID = i + 1;
       rows.push(row);

@@ -28,48 +28,73 @@ export function normalizeTemplateKind(ctrl: ControlNode): string {
 
   if (name === 'group') return 'group';
   if (name === 'screen') return 'screen';
-  if (name === 'hostcontrol') return 'hostcontrol';
+  if (name === 'hostcontrol' || name === 'pcfdatafield' || name === 'datatablecolumn' || name === 'legend' || name.endsWith('_datafield')) return 'hostcontrol';
   if (name === 'gallerytemplate') return 'gallerytemplate';
   if (name === 'gallery') return 'gallery';
-  if (name === 'groupcontainer' || id.includes('groupcontainer')) return 'container';
+  if (name === 'groupcontainer' || name === 'cat_powercat.card' || name === 'cat_powercat.fluentaioutputcard' || name === 'cat_powercat.aiteachingpopover' || id.includes('groupcontainer')) return 'container';
   if (name === 'fluidgrid' || id.includes('fluidgrid')) return 'fluidgrid';
-  if (name === 'button' || name === 'modernbutton' || name.includes('buttoncanvas') || id.includes('buttoncanvas')) return 'button';
-  if (name === 'label' || name === 'moderntext' || name.includes('textcanvas') || id.includes('textcanvas')) return 'label';
+  if (name === 'button' || name === 'modernbutton' || name === 'microsoft_corecontrols_button' || name.includes('buttoncanvas') || id.includes('buttoncanvas')) return 'button';
+  if (name === 'label' || name === 'moderntext' || name === 'microsoft_corecontrols_label' || name === 'cat_powercat.autowidthlabel' || name.includes('textcanvas') || id.includes('textcanvas')) return 'label';
   if (name.includes('numberinput')) return 'numberinput';
-  if (name === 'text' || name.includes('textinput')) return 'textinput';
+  if (name === 'text' || name === 'microsoft_corecontrols_textbox' || name === 'cat_powercat.searchbox' || name === 'cat_powercat.resizabletextarea' || name === 'addressinput' || name.includes('textinput')) return 'textinput';
   if (name === 'richtexteditor' || id.includes('richtexteditor')) return 'richtexteditor';
   if (name === 'htmlviewer' || name === 'htmltext') return 'htmlviewer';
-  if (name === 'icon') return 'icon';
+  if (name === 'icon' || name === 'cat_powercat.icon') return 'icon';
   if (name === 'image') return 'image';
-  if (name === 'rectangle') return 'rectangle';
+  if (name === 'rectangle' || name === 'cat_powercat.elevation' || name === 'cat_powercat.shimmer') return 'rectangle';
   if (name === 'circle') return 'circle';
+  if (
+    name === 'arrow' ||
+    name === 'star' ||
+    name === 'triangle' ||
+    name === 'righttriangle' ||
+    name === 'pentagon' ||
+    name === 'hexagon' ||
+    name === 'octagon' ||
+    name === 'partialcircle'
+  ) {
+    return 'shape';
+  }
   if (name === 'dropdown' || name === 'moderndropdown' || name.includes('dropdowncanvas')) return 'dropdown';
-  if (name === 'combobox' || name === 'moderncombobox' || name.includes('comboboxcanvas')) return 'combobox';
+  if (name === 'combobox' || name === 'moderncombobox' || name === 'microsoft_corecontrols_combobox' || name.includes('comboboxcanvas')) return 'combobox';
   if (name === 'attachments' || id.includes('attachments')) return 'attachments';
   if (name === 'peninput' || id.includes('inkcontrol')) return 'peninput';
   if (name === 'pdfviewer' || id.includes('pdfviewer')) return 'pdfviewer';
   if (name === 'addmedia' || name === 'camera' || id.includes('addmedia')) return 'addmedia';
-  if (name === 'audio' || name === 'video') return 'media';
-  if (name === 'checkbox' || name.includes('checkboxcanvas')) return 'checkbox';
-  if (name === 'toggle' || name === 'toggleswitch' || name.includes('togglecanvas')) return 'toggle';
+  if (name === 'audio' || name === 'video' || name === 'audioplayback' || name === 'videoplayback' || name === 'microsoftstreamplayback') return 'media';
+  if (name === 'checkbox' || name === 'microsoft_corecontrols_checkbox' || name.includes('checkboxcanvas')) return 'checkbox';
+  if (name === 'toggle' || name === 'toggleswitch' || name === 'powerapps_corecontrols_toggle' || name === 'microsoft_corecontrols_toggle' || name.includes('togglecanvas')) return 'toggle';
   if (name === 'radio' || name.includes('radiogroup')) return 'radio';
-  if (name === 'slider' || name.includes('slidercanvas')) return 'slider';
+  if (name === 'slider' || name === 'powerapps_corecontrols_slider' || name === 'microsoft_corecontrols_slider' || name.includes('slidercanvas')) return 'slider';
   if (name === 'datepicker' || name.includes('datepicker')) return 'datepicker';
   if (name === 'rating') return 'rating';
   if (name === 'listbox') return 'listbox';
-  if (name === 'tablist' || name.includes('tablist')) return 'tablist';
+  if (
+    name === 'tablist' ||
+    name === 'powerapps_corecontrols_toolbar' ||
+    name === 'cat_powercat.breadcrumb' ||
+    name === 'cat_powercat.pivot' ||
+    name === 'cat_powercat.commandbar' ||
+    name === 'cat_powercat.nav' ||
+    name === 'cat_powercat.contextmenu' ||
+    name === 'cat_powercat.taglist' ||
+    name.includes('tablist')
+  ) {
+    return 'tablist';
+  }
   if (name === 'link' || name.includes('linkcanvas')) return 'link';
   if (name === 'badge' || name.includes('badgecanvas')) return 'badge';
-  if (name === 'spinner' || name.includes('spinnercanvas')) return 'spinner';
+  if (name === 'spinner' || name === 'powerapps_corecontrols_spinner' || name === 'cat_powercat.spinner' || name.includes('spinnercanvas')) return 'spinner';
   if (name === 'header' || name === 'headercanvas' || id.includes('headercanvas')) return 'header';
-  if (name === 'progressbar' || name === 'progressbarcanvas' || id.includes('progressbarcanvas')) return 'progressbar';
-  if (name === 'avatar' || name === 'avatarcanvas' || id.includes('avatarcanvas')) return 'avatar';
+  if (name === 'progressbar' || name === 'progressbarcanvas' || name === 'powerapps_corecontrols_progress' || name === 'cat_powercat.progressindicator' || id.includes('progressbarcanvas')) return 'progressbar';
+  if (name === 'avatar' || name === 'avatarcanvas' || name === 'cat_powercat.persona' || id.includes('avatarcanvas')) return 'avatar';
   if (name === 'infobutton' || name === 'infobuttoncanvas' || id.includes('infobuttoncanvas')) return 'infobutton';
   if (name === 'timer') return 'timer';
-  if (name === 'datatable' || name.includes('tablecanvas')) return 'datatable';
+  if (name === 'datatable' || name === 'cat_powercat.fluentdetailslist' || name === 'powerappsonegrid' || name.includes('tablecanvas')) return 'datatable';
   if (name === 'form' || name === 'formviewer') return 'form';
   if (name === 'typeddatacard' || name === 'datacard') return 'datacard';
-  if (name === 'barchart' || name === 'columnchart' || name === 'linechart' || name === 'piechart') return 'chart';
+  if (name === 'barchart' || name === 'columnchart' || name === 'linechart' || name === 'piechart' || name === 'cat_powercat.donutchart' || name === 'cat_powercat.gaugechart' || name === 'cat_powercat.stackedbarchart' || name === 'cat_powercat.horizontalbarchart') return 'chart';
+  if (name === 'map') return 'map';
   return 'unknown';
 }
 
@@ -77,6 +102,8 @@ function getDisplayLabel(item: unknown): string {
   if (item === null || item === undefined) return '';
   if (typeof item !== 'object') return toStringVal(item);
   const rec = item as Record<string, unknown>;
+  if ('ItemDisplayName' in rec) return toStringVal(rec.ItemDisplayName);
+  if ('DisplayName' in rec) return toStringVal(rec.DisplayName);
   if ('Value' in rec) return toStringVal(rec.Value);
   if ('Title' in rec) return toStringVal(rec.Title);
   if ('Name' in rec) return toStringVal(rec.Name);
@@ -279,7 +306,10 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
   // --- TEXT INPUT ---
   if (kind === 'textinput') {
     const liveText = toStringVal(runtime.evalControlProp(control, 'Text', scope));
-    const hint = evalStr(runtime, control, 'HintText', scope, '');
+    const hint =
+      evalStr(runtime, control, 'HintText', scope, '') ||
+      evalStr(runtime, control, 'Placeholder', scope, '') ||
+      evalStr(runtime, control, 'PlaceholderText', scope, '');
     const mode = evalStr(runtime, control, 'Mode', scope, 'singleline').toLowerCase();
     const align = evalStr(runtime, control, 'Align', scope, 'left');
     const format = evalStr(runtime, control, 'Format', scope, 'text').toLowerCase();
@@ -455,7 +485,9 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
 
   // --- ICON ---
   if (kind === 'icon') {
-    const iconName = evalStr(runtime, control, 'Icon', scope, control.variantName || 'Cancel');
+    const iconName =
+      evalStr(runtime, control, 'Icon', scope, '') ||
+      evalStr(runtime, control, 'IconName', scope, control.variantName || 'Cancel');
     const w = evalNum(runtime, control, 'Width', scope, 32);
     const h = evalNum(runtime, control, 'Height', scope, 32);
     const iconSize = Math.min(w, h) * 0.72;
@@ -484,7 +516,9 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
   // --- IMAGE ---
   if (kind === 'image') {
     const imgVal = evalStr(runtime, control, 'Image', scope, '');
-    const src = runtime.app.resources[imgVal] || imgVal;
+    const resolved = runtime.app.resources[imgVal];
+    const isValidUrl = (u: string) => /^(data:|blob:|https?:\/\/|\/)/i.test(u);
+    const src = resolved || (imgVal && isValidUrl(imgVal) ? imgVal : '');
     const pos = evalStr(runtime, control, 'ImagePosition', scope, 'contain').toLowerCase();
     const rot = evalNum(runtime, control, 'ImageRotation', scope, 0);
 
@@ -517,6 +551,82 @@ export const ControlRenderer: React.FC<ControlRendererProps> = ({
             }}
           />
         ) : null}
+      </div>
+    );
+  }
+
+  // --- SHAPE (Arrow, Star, Polygons) ---
+  if (kind === 'shape') {
+    const tplLow = control.templateName.toLowerCase();
+    const shapeFill = evalColor(runtime, control, 'Fill', scope, '#3b82f6');
+    const strokeColor = evalColor(runtime, control, 'BorderColor', scope, 'transparent');
+    const strokeWidth = evalNum(runtime, control, 'BorderThickness', scope, 0);
+    const rot = evalNum(runtime, control, 'Rotation', scope, 0);
+    const polygonPoints: Record<string, string> = {
+      arrow: '0,30 60,30 60,10 100,50 60,90 60,70 0,70',
+      star: '50,4 63,36 98,38 71,60 80,94 50,75 20,94 29,60 2,38 37,36',
+      triangle: '50,4 96,94 4,94',
+      righttriangle: '4,4 96,94 4,94',
+      pentagon: '50,4 96,38 78,94 22,94 4,38',
+      hexagon: '25,6 75,6 98,50 75,94 25,94 2,50',
+      octagon: '30,4 70,4 96,30 96,70 70,96 30,96 4,70 4,30',
+    };
+    const pts = polygonPoints[tplLow];
+    return (
+      <div
+        title={tooltip || undefined}
+        {...mouseHandlers}
+        onClick={handleSelectClick}
+        style={{
+          ...style,
+          padding: 0,
+          backgroundColor: 'transparent',
+          borderWidth: 0,
+          transform: rot ? `rotate(${rot}deg)` : undefined,
+          cursor: isInteractive ? 'pointer' : 'default',
+        }}
+      >
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ width: '100%', height: '100%', display: 'block' }}>
+          {pts ? (
+            <polygon points={pts} fill={shapeFill} stroke={strokeColor} strokeWidth={strokeWidth} vectorEffect="non-scaling-stroke" />
+          ) : (
+            <path d="M50,50 L50,4 A46,46 0 1,1 4,50 Z" fill={shapeFill} stroke={strokeColor} strokeWidth={strokeWidth} vectorEffect="non-scaling-stroke" />
+          )}
+        </svg>
+      </div>
+    );
+  }
+
+  // --- MAP PLACEHOLDER ---
+  if (kind === 'map') {
+    const lat = evalStr(runtime, control, 'DefaultLatitude', scope, '');
+    const lng = evalStr(runtime, control, 'DefaultLongitude', scope, '');
+    const rawItems = runtime.evalControlProp(control, 'Items', scope);
+    const pinCount = Array.isArray(rawItems) ? rawItems.length : 0;
+    const label = pinCount > 0 ? `${pinCount} Pins` : lat && lng ? `${lat}, ${lng}` : 'Map Preview';
+    return (
+      <div
+        title={tooltip || label}
+        style={{
+          ...style,
+          padding: 0,
+          overflow: 'hidden',
+          background:
+            'repeating-linear-gradient(0deg, #eef2f6 0 1px, transparent 1px 28px), repeating-linear-gradient(90deg, #eef2f6 0 1px, transparent 1px 28px), #f8fafc',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6,
+          color: '#334155',
+        }}
+      >
+        <svg viewBox="0 0 24 24" width={28} height={28} fill="#ef4444" stroke="#ffffff" strokeWidth={1.5}>
+          <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5A2.5 2.5 0 1 1 12 6a2.5 2.5 0 0 1 0 5.5z" />
+        </svg>
+        <span style={{ fontSize: 12, fontWeight: 500, background: 'rgba(255,255,255,0.9)', padding: '2px 8px', borderRadius: 999 }}>
+          {label}
+        </span>
       </div>
     );
   }

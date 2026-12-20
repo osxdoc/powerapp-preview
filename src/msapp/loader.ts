@@ -69,6 +69,18 @@ function parseControlNode(raw: any, parentName = ''): ControlNode {
   const templateId: string = tpl.Id || '';
   const name: string = raw.Name || `ctrl_${raw.ControlUniqueId ?? Math.random().toString(36).slice(2, 7)}`;
 
+  const customProperties: string[] = [];
+  if (Array.isArray(tpl.CustomProperties)) {
+    for (const cp of tpl.CustomProperties) {
+      if (cp && typeof cp.Name === 'string' && cp.Name) {
+        customProperties.push(cp.Name);
+        if (typeof cp.Default === 'string' && !(cp.Name in rules)) {
+          rules[cp.Name] = cp.Default;
+        }
+      }
+    }
+  }
+
   const children: ControlNode[] = Array.isArray(raw.Children)
     ? raw.Children.map((ch: any) => parseControlNode(ch, name))
     : [];
@@ -90,6 +102,7 @@ function parseControlNode(raw: any, parentName = ''): ControlNode {
       : tpl.IsComponentDefinition
         ? templateName
         : undefined,
+    customProperties: customProperties.length > 0 ? customProperties : undefined,
     rules,
     children,
   };
@@ -228,9 +241,134 @@ export interface ArchiveAppEntry {
   bytes: Uint8Array;
 }
 
+const PA_YAML_TEMPLATE_MAP: Record<string, string> = {
+  app: 'appinfo',
+  host: 'hostcontrol',
+  textinput: 'text',
+};
+
+function parsePaYamlFile(text: string): ControlNode[] {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let nextId = 1;
+  const makeNode = (name: string, parentName: string): ControlNode => ({
+    id: `yaml_${nextId++}_${name}`,
+    name,
+    templateName: 'unknown',
+    templateId: '',
+    variantName: '',
+    styleName: '',
+    parentName,
+    publishOrderIndex: nextId,
+    isGroupControl: false,
+    groupedControls: [],
+    rules: {},
+    children: [],
+  });
+
+  type Frame = { indent: number; mode: 'root' | 'node' | 'props' | 'children'; node?: ControlNode };
+  const stack: Frame[] = [{ indent: -1, mode: 'root' }];
+  const roots: ControlNode[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+
+    const isListItem = trimmed.startsWith('- ');
+    while (
+      stack.length > 1 &&
+      (isListItem
+        ? indent < stack[stack.length - 1].indent ||
+          (indent === stack[stack.length - 1].indent && stack[stack.length - 1].mode !== 'children')
+        : indent <= stack[stack.length - 1].indent)
+    ) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+
+    // Child list entry: "- ControlName:"
+    if ((top.mode === 'children' || top.mode === 'root') && trimmed.startsWith('- ')) {
+      const m = trimmed.match(/^-\s+(.+?):\s*$/);
+      if (m) {
+        const name = m[1].trim().replace(/^['"]|['"]$/g, '');
+        const parentNode = top.node;
+        const node = makeNode(name, parentNode?.name || '');
+        if (parentNode) parentNode.children.push(node);
+        else roots.push(node);
+        stack.push({ indent, mode: 'node', node });
+        continue;
+      }
+    }
+
+    if (top.mode === 'props' && top.node) {
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx > 0) {
+        const propName = trimmed.slice(0, colonIdx).trim();
+        let val = trimmed.slice(colonIdx + 1).trim();
+        if (val === '|' || val === '|-' || val === '|+' || val === '>' || val === '>-') {
+          const blockLines: string[] = [];
+          while (i + 1 < lines.length) {
+            const nextRaw = lines[i + 1];
+            const nextTrim = nextRaw.trim();
+            const nextIndent = nextRaw.length - nextRaw.trimStart().length;
+            if (nextTrim === '' || nextIndent > indent) {
+              blockLines.push(nextRaw.slice(Math.min(nextRaw.length, indent + 2)));
+              i++;
+            } else {
+              break;
+            }
+          }
+          val = blockLines.join('\n').trim();
+        }
+        if (val.startsWith('=')) val = val.slice(1);
+        top.node.rules[propName] = val;
+      }
+      continue;
+    }
+
+    if (top.mode === 'node' && top.node) {
+      if (trimmed === 'Properties:') {
+        stack.push({ indent, mode: 'props', node: top.node });
+        continue;
+      }
+      if (trimmed === 'Children:') {
+        stack.push({ indent, mode: 'children', node: top.node });
+        continue;
+      }
+      const kv = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+      if (kv) {
+        const [, key, rawVal] = kv;
+        const val = rawVal.trim().replace(/^['"]|['"]$/g, '');
+        if (key === 'Control') {
+          const low = val.toLowerCase();
+          top.node.templateName = PA_YAML_TEMPLATE_MAP[low] || low;
+          top.node.isGroupControl = top.node.templateName === 'group';
+        } else if (key === 'Variant') {
+          top.node.variantName = val;
+        }
+      }
+      continue;
+    }
+
+    if (top.mode === 'root') {
+      const m = trimmed.match(/^(.+?):\s*$/);
+      if (m) {
+        const name = m[1].trim().replace(/^['"]|['"]$/g, '');
+        const node = makeNode(name, '');
+        roots.push(node);
+        stack.push({ indent, mode: 'node', node });
+      }
+    }
+  }
+
+  return roots;
+}
+
 export async function extractMsappsFromArchive(
   input: ArrayBuffer | Uint8Array | Blob | File,
-  fileName = 'app.msapp'
+  fileName = 'app.msapp',
+  depth = 0
 ): Promise<{ directZip?: JSZip; entries: ArchiveAppEntry[] }> {
   const zip = await JSZip.loadAsync(input);
 
@@ -238,7 +376,12 @@ export async function extractMsappsFromArchive(
   zip.forEach((relativePath, entry) => {
     if (entry.dir) return;
     const low = normalizeZipPath(relativePath).toLowerCase();
-    if (low === 'properties.json' || (low.startsWith('controls/') && low.endsWith('.json'))) {
+    if (
+      low === 'properties.json' ||
+      low === 'entities.json' ||
+      (low.startsWith('controls/') && low.endsWith('.json')) ||
+      (low.startsWith('src/') && low.endsWith('.pa.yaml'))
+    ) {
       isDirectMsapp = true;
     }
   });
@@ -273,16 +416,15 @@ export async function extractMsappsFromArchive(
   }
 
   const msappEntries: JSZip.JSZipObject[] = [];
+  const nestedZipEntries: JSZip.JSZipObject[] = [];
   zip.forEach((relativePath, entry) => {
     if (entry.dir) return;
     const norm = normalizeZipPath(relativePath);
-    if (norm.startsWith('__MACOSX/') || !norm.toLowerCase().endsWith('.msapp')) return;
-    msappEntries.push(entry);
+    if (norm.startsWith('__MACOSX/')) return;
+    const low = norm.toLowerCase();
+    if (low.endsWith('.msapp')) msappEntries.push(entry);
+    else if (low.endsWith('.zip')) nestedZipEntries.push(entry);
   });
-
-  if (msappEntries.length === 0) {
-    throw new Error('Keine gültige PowerApp (.msapp) in dieser Datei gefunden.');
-  }
 
   const entries: ArchiveAppEntry[] = [];
   for (const entry of msappEntries) {
@@ -304,6 +446,84 @@ export async function extractMsappsFromArchive(
       path: normPath,
       bytes: await entry.async('uint8array'),
     });
+  }
+
+  // Fallback: bundle .zip containing nested PowerApps export/solution .zip files (e.g. App + Flow zips)
+  if (entries.length === 0 && depth < 2) {
+    for (const entry of nestedZipEntries) {
+      const normPath = normalizeZipPath(entry.name);
+      const nestedBaseName = normPath.split('/').pop() || 'nested.zip';
+      try {
+        const nestedBytes = await entry.async('uint8array');
+        const inner = await extractMsappsFromArchive(nestedBytes, nestedBaseName, depth + 1);
+        if (inner.directZip) {
+          entries.push({ name: nestedBaseName, path: normPath, bytes: nestedBytes });
+        } else {
+          for (const sub of inner.entries) {
+            entries.push({ name: sub.name, path: `${normPath}/${sub.path}`, bytes: sub.bytes });
+          }
+        }
+      } catch {
+        // skip non-app nested zips (e.g. Flow provisioner packages)
+      }
+    }
+  }
+
+  // Fallback: unpacked PowerApps source folder inside a wrapper ZIP (e.g. GitHub repo zip with `<prefix>/Src/*.pa.yaml` or `<prefix>/Properties.json`)
+  if (entries.length === 0 && depth < 2) {
+    const appRoots = new Set<string>();
+    zip.forEach((relativePath, entry) => {
+      if (entry.dir) return;
+      const norm = normalizeZipPath(relativePath);
+      if (norm.startsWith('__MACOSX/')) return;
+      const low = norm.toLowerCase();
+      if (low.endsWith('/properties.json')) {
+        appRoots.add(norm.slice(0, -'/properties.json'.length));
+      } else {
+        const srcIdx = low.indexOf('/src/');
+        if (srcIdx > 0 && low.endsWith('.pa.yaml')) {
+          appRoots.add(norm.slice(0, srcIdx));
+        }
+      }
+    });
+    // Keep only outermost roots (avoid treating nested sub-apps inside another matched root twice)
+    const sortedRoots = Array.from(appRoots).sort((a, b) => a.length - b.length);
+    for (const rootPrefix of sortedRoots) {
+      const prefixSlash = `${rootPrefix}/`;
+      const repack = new JSZip();
+      let fileCount = 0;
+      const copyTasks: Promise<void>[] = [];
+      zip.forEach((relativePath, entry) => {
+        if (entry.dir) return;
+        const norm = normalizeZipPath(relativePath);
+        if (!norm.startsWith(prefixSlash)) return;
+        const innerPath = norm.slice(prefixSlash.length);
+        if (!innerPath) return;
+        fileCount++;
+        copyTasks.push(entry.async('uint8array').then((bytes) => { repack.file(innerPath, bytes); }));
+      });
+      if (fileCount > 0) {
+        await Promise.all(copyTasks);
+        const bytes = await repack.generateAsync({ type: 'uint8array' });
+        const folderName = rootPrefix.split('/').pop() || 'SourceApp';
+        entries.push({ name: `${folderName}.msapp`, path: rootPrefix, bytes });
+      }
+    }
+  }
+
+  if (entries.length === 0) {
+    let hasFlow = false;
+    zip.forEach((relativePath, entry) => {
+      if (entry.dir) return;
+      const low = normalizeZipPath(relativePath).toLowerCase();
+      if (low.startsWith('microsoft.flow/flows/') || (low.startsWith('workflows/') && low.endsWith('.json'))) {
+        hasFlow = true;
+      }
+    });
+    if (hasFlow) {
+      throw new Error('FLOW_ONLY_ARCHIVE: Dieses ZIP enthält nur einen Power-Automate-Flow (keine Canvas PowerApp).');
+    }
+    throw new Error('Keine gültige PowerApp (.msapp) in dieser Datei gefunden.');
   }
 
   return { entries };
@@ -354,23 +574,41 @@ export async function loadMsapp(input: ArrayBuffer | Uint8Array | Blob | File, f
     return `data:${mime};base64,${b64}`;
   };
 
-  const [propsJson, publishInfoJson, themesJson, resourcesJson, dataSourcesJson] = await Promise.all([
-    readJson('Properties.json'),
-    readJson('Resources/PublishInfo.json'),
-    readJson('References/Themes.json'),
-    readJson('References/Resources.json'),
-    readJson('References/DataSources.json'),
-  ]);
+  const [propsJson, publishInfoPrimary, publishInfoRoot, themesPrimary, themesRoot, modernThemesJson, resourcesJson, rawDataSourcesJson] =
+    await Promise.all([
+      readJson('Properties.json'),
+      readJson('Resources/PublishInfo.json'),
+      readJson('PublishInfo.json'),
+      readJson('References/Themes.json'),
+      readJson('Themes.json'),
+      readJson('References/ModernThemes.json'),
+      readJson('References/Resources.json'),
+      readJson('References/DataSources.json'),
+    ]);
+  const publishInfoJson = publishInfoPrimary || publishInfoRoot;
+  const themesJson = themesPrimary || themesRoot;
+  let dataSourcesJson = rawDataSourcesJson;
 
   const theme = parseTheme(themesJson);
+  if (Array.isArray(modernThemesJson?.Themes) && modernThemesJson.Themes.length > 0) {
+    const firstMt = modernThemesJson.Themes[0];
+    const mtName = firstMt?.ThemeName || firstMt?.EntityName;
+    if (typeof mtName === 'string' && mtName.trim()) {
+      theme.modernThemeName = mtName.trim();
+    }
+    const seed = firstMt?.SeedColor || firstMt?.PrimaryColor || firstMt?.seedColor;
+    if (typeof seed === 'string' && seed.trim()) {
+      theme.modernPrimaryColor = seed.trim();
+    }
+  }
 
   // Load embedded resources/images
   const resources: Record<string, string> = {
     SampleImage: SAMPLE_IMAGE_SVG,
   };
 
-  if (Array.isArray(resourcesJson?.Resources)) {
-    for (const res of resourcesJson.Resources) {
+  const loadResourceList = async (list: any[]) => {
+    for (const res of list) {
       if (!res?.Name) continue;
       if (res.Name === 'SampleImage') {
         resources[res.Name] = SAMPLE_IMAGE_SVG;
@@ -391,15 +629,21 @@ export async function loadMsapp(input: ArrayBuffer | Uint8Array | Blob | File, f
         }
       }
     }
+  };
+
+  if (Array.isArray(resourcesJson?.Resources)) {
+    await loadResourceList(resourcesJson.Resources);
   }
 
-  // Logo from PublishInfo.json
+  // Logo from PublishInfo.json (check Resources/ and root)
   let logoUrl: string | undefined;
   if (publishInfoJson?.LogoFileName) {
-    const logoPath = `Resources/${publishInfoJson.LogoFileName}`;
-    const logoEntry = fileIndex.get(logoPath) || lowerIndex.get(logoPath.toLowerCase());
-    if (logoEntry) {
-      logoUrl = await toAssetUrl(logoEntry, logoPath);
+    for (const logoPath of [`Resources/${publishInfoJson.LogoFileName}`, normalizeZipPath(publishInfoJson.LogoFileName)]) {
+      const logoEntry = fileIndex.get(logoPath) || lowerIndex.get(logoPath.toLowerCase());
+      if (logoEntry) {
+        logoUrl = await toAssetUrl(logoEntry, logoPath);
+        break;
+      }
     }
   }
 
@@ -454,6 +698,83 @@ export async function loadMsapp(input: ArrayBuffer | Uint8Array | Blob | File, f
     } else if (node.templateName === 'screen') {
       screens.push(node);
       indexTree(node);
+    }
+  }
+
+  // Legacy pre-2019 .msapp format: root Entities.json containing entities, resources, controls, and components
+  if (controlFiles.length === 0) {
+    const entitiesJson = await readJson('Entities.json');
+    if (entitiesJson) {
+      const legacyEntities: any[] = Array.isArray(entitiesJson.Entities) ? entitiesJson.Entities : [];
+      const legacyDataSources: any[] = [];
+      const legacyResources: any[] = [];
+
+      for (const ent of legacyEntities) {
+        if (!ent || typeof ent !== 'object') continue;
+        const typeStr = String(ent.Type || '');
+        if (typeStr.endsWith('DataSourceInfo') || typeStr === 'ServiceInfo') {
+          legacyDataSources.push(ent);
+        } else if (typeStr === 'ResourceInfo') {
+          legacyResources.push(ent);
+        } else if (typeStr === 'ControlInfo') {
+          const node = parseControlNode(ent);
+          if (node.isComponentDefinition) {
+            components[node.name] = node;
+            if (node.templateName && node.templateName !== node.name) {
+              components[node.templateName] = node;
+            }
+            indexTree(node, false);
+          } else if (node.templateName === 'appinfo') {
+            appControl = node;
+            indexTree(node);
+          } else if (node.templateName === 'screen') {
+            screens.push(node);
+            indexTree(node);
+          }
+        }
+      }
+
+      if (legacyResources.length > 0) {
+        await loadResourceList(legacyResources);
+      }
+      if (!dataSourcesJson && legacyDataSources.length > 0) {
+        dataSourcesJson = { DataSources: legacyDataSources };
+      }
+
+      if (Array.isArray(entitiesJson.Components)) {
+        for (const comp of entitiesJson.Components) {
+          if (!comp || typeof comp !== 'object') continue;
+          const node = parseControlNode(comp);
+          components[node.name] = node;
+          if (node.templateName && node.templateName !== node.name) {
+            components[node.templateName] = node;
+          }
+          indexTree(node, false);
+        }
+      }
+    }
+  }
+
+  // Modern .pa.yaml-only .msapp fallback (e.g. Src/*.pa.yaml)
+  if (screens.length === 0) {
+    const yamlFiles = Array.from(fileIndex.entries())
+      .filter(([p]) => {
+        const low = p.toLowerCase();
+        return low.startsWith('src/') && low.endsWith('.pa.yaml');
+      })
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    for (const [, entry] of yamlFiles) {
+      const text = stripBom(await entry.async('string'));
+      for (const node of parsePaYamlFile(text)) {
+        if (node.templateName === 'appinfo') {
+          appControl = node;
+          indexTree(node);
+        } else if (node.templateName === 'screen') {
+          screens.push(node);
+          indexTree(node);
+        }
+      }
     }
   }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { PowerAppRuntime } from '../engine/runtime';
+import { PowerAppRuntime, toNumber, toStringVal } from '../engine/runtime';
+import { parsePowerFxWithDiagnostics } from '../engine/parser';
 import type { ParsedApp } from '../msapp/types';
 import { colorToCss } from '../engine/enums';
 import { analyzeAppCompatibility } from '../utils/diagnostics';
@@ -608,5 +609,255 @@ describe('Power Fx Engine', () => {
     expect(normalizeTemplateKind(makeCtrl('PowerApps_CoreControls_NumberInputCanvas'))).toBe('numberinput');
     expect(normalizeTemplateKind(makeCtrl('audio'))).toBe('media');
     expect(normalizeTemplateKind(makeCtrl('video'))).toBe('media');
+    expect(normalizeTemplateKind(makeCtrl('pcfDataField'))).toBe('hostcontrol');
+    expect(normalizeTemplateKind(makeCtrl('Microsoft_CoreControls_Label'))).toBe('label');
+    expect(normalizeTemplateKind(makeCtrl('cat_PowerCAT.Pivot'))).toBe('tablist');
+    expect(normalizeTemplateKind(makeCtrl('arrow'))).toBe('shape');
+    expect(normalizeTemplateKind(makeCtrl('star'))).toBe('shape');
+  });
+
+  it('handles cycle guards, safe object coercions, invalid dates, connector mocks, and added Power Fx functions', () => {
+    const app = createMinimalApp();
+    const modernText = {
+      id: '90',
+      name: 'txt_Modern',
+      templateName: 'PowerApps_CoreControls_TextInputCanvas',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: { Value: 'txt_Modern.Value' },
+      children: [],
+    };
+    const lblA = {
+      id: '91',
+      name: 'lbl_A',
+      templateName: 'label',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: { Text: 'lbl_B.Text' },
+      children: [],
+    };
+    const lblB = {
+      id: '92',
+      name: 'lbl_B',
+      templateName: 'label',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: { Text: 'lbl_A.Text' },
+      children: [],
+    };
+    app.screens[0].children.push(modernText, lblA, lblB);
+    app.controlsByName['txt_Modern'] = modernText;
+    app.controlsByName['lbl_A'] = lblA;
+    app.controlsByName['lbl_B'] = lblB;
+    app.resources['SampleImage'] = 'data:image/svg+xml;utf8,<svg/>';
+
+    const rt = new PowerAppRuntime(app, {}, { FullName: 'Test User', Email: 'test@example.com', Image: '' });
+    rt.start();
+
+    // 1. No stack overflow on self-referential TextInputCanvas.Value or mutual cycle
+    expect(rt.evalControlProp(modernText, 'Value')).toBeUndefined();
+    expect(rt.evalControlProp(lblA, 'Text')).toBeUndefined();
+
+    // 2. Safe coercions on null-proto objects, single-value records, and { value: [] }
+    const nullProto = Object.create(null);
+    nullProto.foo = 'bar';
+    expect(() => toStringVal(nullProto)).not.toThrow();
+    expect(toStringVal(nullProto)).toBe('');
+    expect(toNumber(nullProto)).toBe(0);
+    expect(toStringVal({ Value: 'OK' })).toBe('OK');
+    expect(toNumber({ Value: '42' })).toBe(42);
+    expect(toStringVal({ value: [] })).toBe('');
+    expect(toStringVal(Number.NaN)).toBe('');
+
+    // 3. Invalid dates return null / false instead of NaN
+    expect(rt.evalScript('Year(Blank())')).toBeNull();
+    expect(rt.evalScript('Month("")')).toBeNull();
+    expect(rt.evalScript('Day("not-a-date")')).toBeNull();
+    expect(rt.evalScript('IsToday(Blank())')).toBe(false);
+
+    // 4. UserPhotoV2 returns image URL string instead of { value: [] }
+    expect(typeof rt.evalScript('Office365Users.UserPhotoV2("test@example.com")')).toBe('string');
+    expect(rt.evalScript('Office365Users.UserPhotoV2("test@example.com")')).toBe('data:image/svg+xml;utf8,<svg/>');
+
+    // 5. Added Power Fx math/utility/collection functions
+    expect(rt.evalScript('Sin(0)')).toBe(0);
+    expect(rt.evalScript('Cos(0)')).toBe(1);
+    expect(rt.evalScript('Exp(0)')).toBe(1);
+    expect(rt.evalScript('Hex2Dec("FF")')).toBe(255);
+    expect(rt.evalScript('Dec2Hex(255, 4)')).toBe('00FF');
+    expect(rt.evalScript('AsType({ Name: "A" }, Accounts).Name')).toBe('A');
+    expect(rt.evalScript('IsType({ Name: "A" }, Accounts)')).toBe(true);
+    rt.evalScript('Copy("hello world")');
+    expect(rt.connectorLogs.some((l) => l.action === 'Copy' && l.args[0] === 'hello world')).toBe(true);
+
+    rt.evalScript('ClearCollect(colU, { ID: 1, Label: "old" }); Update(colU, First(colU), { ID: 1, Label: "new" })');
+    expect(rt.collections.colU[0].Label).toBe('new');
+  });
+
+  it('supports Distinct dual Value/Result, smart & AST-inferred connectors, ModernThemes, component behaviors, and parser diagnostics', () => {
+    const app = createMinimalApp();
+    app.theme.modernThemeName = 'TeamsTheme';
+    app.dataSources = [
+      {
+        name: 'DeskReservations',
+        type: 'ConnectedDataSourceInfo',
+        columns: [
+          { name: 'ID', displayName: 'ID', type: 'integer' },
+          { name: 'ReservedBy', displayName: 'ReservedBy', type: 'object' },
+        ],
+      },
+    ];
+    const compDef = {
+      id: 'comp-1',
+      name: 'cmpNav',
+      templateName: 'cmpNav',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: '',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      isComponentDefinition: true,
+      rules: { OnCustomAction: 'Set(varFromComp, "triggered")' },
+      children: [],
+    };
+    const compInst = {
+      id: 'comp-inst-1',
+      name: 'cmpNav_1',
+      templateName: 'cmpNav',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {},
+      children: [],
+    };
+    const galCustom = {
+      id: 'gal-custom',
+      name: 'gal_Custom',
+      templateName: 'gallery',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: { Items: 'MyApi.ListWidgets().value' },
+      children: [
+        {
+          id: 'lbl-wid',
+          name: 'lbl_WidgetTitle',
+          templateName: 'label',
+          templateId: '',
+          variantName: '',
+          styleName: '',
+          parentName: 'gal_Custom',
+          publishOrderIndex: 0,
+          isGroupControl: false,
+          groupedControls: [],
+          rules: { Text: 'ThisItem.WidgetTitle' },
+          children: [],
+        },
+      ],
+    };
+    const galFilterPerson = {
+      id: 'gal-person',
+      name: 'gal_MyRes',
+      templateName: 'gallery',
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: { Items: 'Filter(DeskReservations, ReservedBy.Email = User().Email)' },
+      children: [],
+    };
+    app.components['cmpNav'] = compDef;
+    app.screens[0].children.push(compInst, galCustom, galFilterPerson);
+    app.controlsByName['cmpNav_1'] = compInst;
+    app.controlsByName['gal_Custom'] = galCustom;
+    app.controlsByName['gal_MyRes'] = galFilterPerson;
+
+    const user = { FullName: 'Test User', Email: 'test@example.com', Image: '' };
+    const synth = synthesizeMockDatabase(app, user, { rowsPerTable: 5 });
+    const rt = new PowerAppRuntime(app, synth.tables, user);
+    rt.start();
+
+    // 1. Person column auto-detection populates current user rows
+    const myRes = rt.evalControlProp(galFilterPerson, 'Items') as any[];
+    expect(myRes.length).toBeGreaterThanOrEqual(2);
+
+    // 2. Distinct exposes both Value and Result
+    const distinctRows = rt.evalScript('Distinct(["A", "B", "A"], Value)') as any[];
+    expect(distinctRows.length).toBe(2);
+    expect(distinctRows[0].Value).toBe('A');
+    expect(distinctRows[0].Result).toBe('A');
+
+    // 3. SearchUser V1 returns array, SearchUserV2 returns { value }, AI.Predict returns text
+    expect(Array.isArray(rt.evalScript('Office365Users.SearchUser({ searchTerm: "a" })'))).toBe(true);
+    const v2 = rt.evalScript('Office365Users.SearchUserV2({ searchTerm: "a" })') as any;
+    expect(Array.isArray(v2.value)).toBe(true);
+    expect(rt.evalScript('AIModel.Predict("hello").text')).toBeTruthy();
+
+    // 4. AST-inferred connector mock returns consumed WidgetTitle field
+    const widgets = rt.evalControlProp(galCustom, 'Items') as any[];
+    expect(widgets.length).toBe(3);
+    expect(String(widgets[0].WidgetTitle)).toContain('WidgetTitle');
+
+    // 5. ModernTheme resolved from App.Theme
+    expect(rt.evalScript('App.Theme.Name')).toBe('TeamsTheme');
+
+    // 6. Component custom behavior call
+    rt.evalScript('cmpNav_1.OnCustomAction()');
+    expect(rt.globals.varFromComp).toBe('triggered');
+
+    // 7. Parser diagnostics report clean vs unexpected tokens
+    const okDiag = parsePowerFxWithDiagnostics('If(true, 1, 2)');
+    expect(okDiag.fallbacks.length).toBe(0);
+    expect(okDiag.trailingTokens).toBe(0);
+    const badDiag = parsePowerFxWithDiagnostics('If(true, ???, 2)');
+    expect(badDiag.fallbacks.length).toBeGreaterThan(0);
+
+    // 8. Remaining control mappings
+    const makeCtrl = (templateName: string) => ({
+      id: templateName,
+      name: `ctrl_${templateName}`,
+      templateName,
+      templateId: '',
+      variantName: '',
+      styleName: '',
+      parentName: 'ScreenMain',
+      publishOrderIndex: 0,
+      isGroupControl: false,
+      groupedControls: [],
+      rules: {},
+      children: [],
+    });
+    expect(normalizeTemplateKind(makeCtrl('Microsoft_CoreControls_Slider'))).toBe('slider');
+    expect(normalizeTemplateKind(makeCtrl('Microsoft_CoreControls_Toggle'))).toBe('toggle');
+    expect(normalizeTemplateKind(makeCtrl('Map'))).toBe('map');
+    expect(normalizeTemplateKind(makeCtrl('AddressInput'))).toBe('textinput');
   });
 });

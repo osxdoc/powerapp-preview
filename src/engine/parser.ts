@@ -196,9 +196,17 @@ function tokenize(source: string): Token[] {
   return tokens;
 }
 
+export interface ParseDiagnostics {
+  fallbacks: { token: string; pos: number }[];
+  trailingTokens: number;
+}
+
 class Parser {
   private pos = 0;
-  constructor(private readonly tokens: Token[]) {}
+  constructor(
+    private readonly tokens: Token[],
+    private readonly diagnostics?: ParseDiagnostics
+  ) {}
 
   private peek(offset = 0): Token {
     return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)];
@@ -225,7 +233,17 @@ class Parser {
   }
 
   parseFormula(): AstNode {
-    return this.parseSequence();
+    const ast = this.parseSequence();
+    if (this.diagnostics && this.peek().kind !== 'eof') {
+      let count = 0;
+      let idx = this.pos;
+      while (idx < this.tokens.length - 1 && this.tokens[idx].kind !== 'eof') {
+        count++;
+        idx++;
+      }
+      this.diagnostics.trailingTokens = count;
+    }
+    return ast;
   }
 
   private parseSequence(): AstNode {
@@ -460,7 +478,12 @@ class Parser {
     }
 
     // Fallback: consume unexpected token to avoid infinite loop
-    if (t.kind !== 'eof') this.consume();
+    if (t.kind !== 'eof') {
+      if (this.diagnostics) {
+        this.diagnostics.fallbacks.push({ token: t.value || t.kind, pos: t.pos });
+      }
+      this.consume();
+    }
     return { type: 'String', value: '' };
   }
 }
@@ -477,4 +500,17 @@ export function parsePowerFx(script: string): AstNode {
   const ast = new Parser(tokens).parseFormula();
   astCache.set(cleaned, ast);
   return ast;
+}
+
+export function parsePowerFxWithDiagnostics(script: string): {
+  ast: AstNode;
+  fallbacks: { token: string; pos: number }[];
+  trailingTokens: number;
+} {
+  const cleaned = script.trim();
+  const normalized = cleaned.startsWith('=') ? cleaned.slice(1) : cleaned;
+  const tokens = tokenize(normalized);
+  const diagnostics: ParseDiagnostics = { fallbacks: [], trailingTokens: 0 };
+  const ast = new Parser(tokens, diagnostics).parseFormula();
+  return { ast, ...diagnostics };
 }

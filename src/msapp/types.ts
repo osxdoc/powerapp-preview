@@ -41,6 +41,8 @@ export interface ThemeData {
   name: string;
   palette: Record<string, string>;
   styles: Record<string, Record<string, string>>;
+  modernThemeName?: string;
+  modernPrimaryColor?: string;
 }
 
 export interface AppMetadata {

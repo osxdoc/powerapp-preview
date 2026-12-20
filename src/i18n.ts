@@ -20,6 +20,7 @@ export interface Translations {
   errLoadArchive: string;
   errLoadApp: string;
   errInvalidFile: string;
+  errFlowOnlyArchive: string;
   langSwitchAria: string;
 
   // App.tsx - Topbar
@@ -144,6 +145,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     errLoadArchive: 'Konnte .msapp / .zip-Datei nicht laden.',
     errLoadApp: 'App konnte nicht geladen werden.',
     errInvalidFile: 'Bitte eine gültige .msapp- oder PowerApps-Export-.zip-Datei auswählen.',
+    errFlowOnlyArchive: 'Dieses ZIP enthält nur einen Power-Automate-Flow, keine Canvas PowerApp.',
     langSwitchAria: 'Sprache wählen',
 
     screensSuffix: 'Screens',
@@ -259,6 +261,7 @@ export const TRANSLATIONS: Record<Lang, Translations> = {
     errLoadArchive: 'Could not load .msapp / .zip file.',
     errLoadApp: 'Could not load app.',
     errInvalidFile: 'Please select a valid .msapp or PowerApps export .zip file.',
+    errFlowOnlyArchive: 'This ZIP contains only a Power Automate flow, not a Canvas Power App.',
     langSwitchAria: 'Select language',
 
     screensSuffix: 'Screens',

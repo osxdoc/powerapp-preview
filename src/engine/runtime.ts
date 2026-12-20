@@ -1,7 +1,7 @@
 import type { ControlNode, ParsedApp } from '../msapp/types';
 import type { AstNode } from './ast';
 import { parsePowerFx } from './parser';
-import { fadeColor, isColor, makeColor, parseColorString, POWER_APPS_ENUMS } from './enums';
+import { buildModernTheme, fadeColor, isColor, makeColor, parseColorString, POWER_APPS_ENUMS } from './enums';
 import { extractAppTriggers, type DateTrigger, type ThresholdTrigger } from '../utils/triggers';
 
 export interface MockUser {
@@ -51,17 +51,20 @@ export interface EvalScope {
 export const SUPPORTED_FUNCTIONS: ReadonlySet<string> = new Set([
   'set', 'updatecontext', 'navigate', 'back', 'select', 'reset', 'notify', 'refresh', 'setfocus', 'exit', 'trace',
   'launch', 'concurrent', 'newform', 'editform', 'viewform', 'resetform', 'submitform',
+  'copy', 'download', 'requesthide', 'relate', 'unrelate', 'astype', 'istype',
   'if', 'switch', 'and', 'or', 'not', 'blank', 'isblank', 'isempty', 'coalesce', 'iferror', 'iserror',
   'isblankorerror', 'errors', 'with', 'user', 'param', 'language', 'isnumeric', 'datasourceinfo', 'validate',
   'savedata', 'loaddata', 'cleardata', 'guid',
-  'clear', 'clearcollect', 'collect', 'defaults', 'patch', 'remove', 'removeif', 'updateif',
+  'clear', 'clearcollect', 'collect', 'defaults', 'patch', 'remove', 'removeif', 'update', 'updateif',
   'filter', 'search', 'lookup', 'groupby', 'ungroup', 'sort', 'sortbycolumns', 'first', 'last', 'firstn', 'lastn',
   'index', 'countrows', 'countif', 'counta', 'distinct', 'forall', 'addcolumns', 'renamecolumns', 'showcolumns',
   'dropcolumns', 'table', 'sequence', 'shuffle', 'choices', 'sum', 'average', 'min', 'max',
   'concatenate', 'concat', 'split', 'lower', 'upper', 'proper', 'trim', 'trimends', 'len', 'left', 'right', 'mid',
   'replace', 'substitute', 'startswith', 'endswith', 'find', 'ismatch', 'match', 'matchall', 'text', 'value', 'char',
   'unichar', 'encodeurl', 'plaintext', 'json', 'parsejson',
-  'abs', 'round', 'roundup', 'rounddown', 'int', 'trunc', 'mod', 'sqrt', 'power', 'rand', 'randbetween', 'pi',
+  'abs', 'round', 'roundup', 'rounddown', 'int', 'trunc', 'mod', 'sqrt', 'power', 'exp',
+  'sin', 'cos', 'tan', 'cot', 'asin', 'acos', 'atan', 'atan2', 'degrees', 'radians', 'hex2dec', 'dec2hex',
+  'rand', 'randbetween', 'pi',
   'now', 'today', 'date', 'time', 'datetime', 'timezoneoffset', 'datediff', 'datevalue', 'datetimevalue',
   'year', 'month', 'day', 'weekday', 'hour', 'minute', 'second', 'istoday', 'edate', 'eomonth', 'dateadd',
   'rgba', 'colorvalue', 'colorfade',
@@ -112,18 +115,49 @@ export function toNumber(v: unknown): number {
   if (v === null || v === undefined || v === '') return 0;
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
   if (typeof v === 'boolean') return v ? 1 : 0;
-  if (v instanceof Date) return v.getTime();
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.getTime() : 0;
+  if (typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    if ('Value' in rec) return toNumber(rec.Value);
+    return 0;
+  }
   const n = Number(String(v).trim().replace(',', '.'));
   return Number.isFinite(n) ? n : 0;
 }
 
+const STRING_UNWRAP_KEYS = ['Value', 'Url', 'Full', 'Large', 'DisplayName', 'Title', 'Name', 'Text', 'Email', 'Label'] as const;
+
 export function toStringVal(v: unknown): string {
   if (v === null || v === undefined) return '';
   if (typeof v === 'string') return v;
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-  if (v instanceof Date) return formatDatePowerFx(v, 'dd.mm.yyyy hh:mm');
+  if (typeof v === 'number') return Number.isNaN(v) ? '' : String(v);
+  if (typeof v === 'boolean') return String(v);
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : formatDatePowerFx(v, 'dd.mm.yyyy hh:mm');
   if (isColor(v)) return `rgba(${v.r}, ${v.g}, ${v.b}, ${v.a})`;
+  if (Array.isArray(v)) return '';
+  if (typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    for (const key of STRING_UNWRAP_KEYS) {
+      if (key in rec) {
+        const inner = rec[key];
+        if (inner !== null && inner !== undefined && (typeof inner !== 'object' || inner instanceof Date)) {
+          return toStringVal(inner);
+        }
+      }
+    }
+    return '';
+  }
   return String(v);
+}
+
+function toValidDate(v: unknown): Date | null {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v;
+  if (isBlankValue(v)) return null;
+  const s = toStringVal(v).trim();
+  if (!s) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s) ? s.replace(' ', 'T') : s;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? null : new Date(ms);
 }
 
 export function toBool(v: unknown): boolean {
@@ -305,6 +339,204 @@ function generateUuidV4(): string {
   });
 }
 
+interface ConnectorShape {
+  unwrapValue: boolean;
+  fields: string[];
+}
+
+function collectRecordFieldsFromAst(node: AstNode, out: Set<string>): void {
+  if (out.size >= 12) return;
+  switch (node.type) {
+    case 'Member':
+      if (node.object.type === 'Identifier' && (node.object.name === 'ThisItem' || node.object.name === 'ThisRecord')) {
+        out.add(node.property);
+      } else {
+        collectRecordFieldsFromAst(node.object, out);
+      }
+      break;
+    case 'Unary':
+    case 'Percent':
+      collectRecordFieldsFromAst(node.operand, out);
+      break;
+    case 'Binary':
+      collectRecordFieldsFromAst(node.left, out);
+      collectRecordFieldsFromAst(node.right, out);
+      break;
+    case 'Call':
+      collectRecordFieldsFromAst(node.callee, out);
+      for (const a of node.args) collectRecordFieldsFromAst(a, out);
+      break;
+    case 'Record':
+      for (const e of node.entries) collectRecordFieldsFromAst(e.value, out);
+      break;
+    case 'Table':
+      for (const it of node.items) collectRecordFieldsFromAst(it, out);
+      break;
+    case 'As':
+      collectRecordFieldsFromAst(node.expr, out);
+      break;
+    case 'Sequence':
+      for (const s of node.statements) collectRecordFieldsFromAst(s, out);
+      break;
+  }
+}
+
+function extractConnectorCallKey(node: AstNode): { key: string; unwrapValue: boolean } | null {
+  let target = node;
+  let unwrapValue = false;
+  if (node.type === 'Member' && node.property.toLowerCase() === 'value') {
+    target = node.object;
+    unwrapValue = true;
+  }
+  if (
+    target.type === 'Call' &&
+    target.callee.type === 'Member' &&
+    target.callee.object.type === 'Identifier'
+  ) {
+    return {
+      key: `${target.callee.object.name.toLowerCase()}.${target.callee.property.toLowerCase()}`,
+      unwrapValue,
+    };
+  }
+  return null;
+}
+
+function analyzeConnectorShapes(app: ParsedApp): Map<string, ConnectorShape> {
+  const shapes = new Map<string, { unwrapValue: boolean; fields: Set<string> }>();
+  const ensure = (key: string) => {
+    let s = shapes.get(key);
+    if (!s) {
+      s = { unwrapValue: false, fields: new Set<string>() };
+      shapes.set(key, s);
+    }
+    return s;
+  };
+  const colToConnectorKey = new Map<string, string>();
+
+  const walk = (node: AstNode, parent: AstNode | null, galleryFields: Set<string> | null) => {
+    if (
+      node.type === 'Call' &&
+      node.callee.type === 'Member' &&
+      node.callee.object.type === 'Identifier'
+    ) {
+      const key = `${node.callee.object.name.toLowerCase()}.${node.callee.property.toLowerCase()}`;
+      const shape = ensure(key);
+      if (parent && parent.type === 'Member' && parent.object === node && parent.property.toLowerCase() === 'value') {
+        shape.unwrapValue = true;
+      }
+      if (galleryFields) {
+        for (const f of galleryFields) {
+          if (shape.fields.size < 12) shape.fields.add(f);
+        }
+      }
+    }
+    if (
+      node.type === 'Call' &&
+      node.callee.type === 'Identifier' &&
+      (node.callee.name.toLowerCase() === 'clearcollect' || node.callee.name.toLowerCase() === 'collect') &&
+      node.args.length >= 2 &&
+      node.args[0].type === 'Identifier'
+    ) {
+      const conn = extractConnectorCallKey(node.args[1]);
+      if (conn) {
+        const s = ensure(conn.key);
+        if (conn.unwrapValue) s.unwrapValue = true;
+        colToConnectorKey.set(node.args[0].name.toLowerCase(), conn.key);
+      }
+    }
+
+    switch (node.type) {
+      case 'Unary':
+      case 'Percent':
+        walk(node.operand, node, galleryFields);
+        break;
+      case 'Binary':
+        walk(node.left, node, galleryFields);
+        walk(node.right, node, galleryFields);
+        break;
+      case 'Member':
+        walk(node.object, node, galleryFields);
+        break;
+      case 'Call':
+        walk(node.callee, node, galleryFields);
+        for (const a of node.args) walk(a, node, galleryFields);
+        break;
+      case 'Record':
+        for (const e of node.entries) walk(e.value, node, galleryFields);
+        break;
+      case 'Table':
+        for (const it of node.items) walk(it, node, galleryFields);
+        break;
+      case 'As':
+        walk(node.expr, node, galleryFields);
+        break;
+      case 'Sequence':
+        for (const s of node.statements) walk(s, node, galleryFields);
+        break;
+    }
+  };
+
+  const collectGalleryFields = (gal: ControlNode): Set<string> => {
+    const fields = new Set<string>();
+    const visitCh = (c: ControlNode) => {
+      for (const sc of Object.values(c.rules || {})) {
+        if (!sc) continue;
+        try {
+          collectRecordFieldsFromAst(parsePowerFx(sc), fields);
+        } catch {
+          // ignore
+        }
+      }
+      for (const ch of c.children || []) visitCh(ch);
+    };
+    for (const ch of gal.children || []) visitCh(ch);
+    return fields;
+  };
+
+  const seen = new Set<ControlNode>();
+  const galleries: { ctrl: ControlNode; fields: Set<string> }[] = [];
+  const visitCtrl = (ctrl: ControlNode) => {
+    if (!ctrl || seen.has(ctrl)) return;
+    seen.add(ctrl);
+    const isGal = ctrl.templateName.toLowerCase() === 'gallery';
+    const galFields = isGal ? collectGalleryFields(ctrl) : null;
+    if (isGal && galFields) galleries.push({ ctrl, fields: galFields });
+    for (const [prop, sc] of Object.entries(ctrl.rules || {})) {
+      if (!sc || !sc.trim() || (ctrl.templateName === 'appinfo' && prop === 'Formulas')) continue;
+      try {
+        walk(parsePowerFx(sc), null, prop === 'Items' ? galFields : null);
+      } catch {
+        // ignore
+      }
+    }
+    for (const ch of ctrl.children || []) visitCtrl(ch);
+  };
+  if (app.appControl) visitCtrl(app.appControl);
+  for (const scr of app.screens) visitCtrl(scr);
+  for (const comp of Object.values(app.components || {})) visitCtrl(comp);
+
+  // Second pass: copy gallery fields to connector keys that populate a collection bound to that gallery
+  for (const { ctrl, fields } of galleries) {
+    const itemsRule = ctrl.rules?.Items?.trim();
+    if (!itemsRule) continue;
+    const lower = itemsRule.toLowerCase();
+    for (const [colName, connKey] of colToConnectorKey.entries()) {
+      if (lower.includes(colName)) {
+        const s = ensure(connKey);
+        for (const f of fields) {
+          if (s.fields.size < 12) s.fields.add(f);
+        }
+      }
+    }
+  }
+
+  const out = new Map<string, ConnectorShape>();
+  for (const [k, v] of shapes.entries()) {
+    out.set(k, { unwrapValue: v.unwrapValue, fields: Array.from(v.fields) });
+  }
+  return out;
+}
+
 export class PowerAppRuntime {
   readonly app: ParsedApp;
   user: MockUser;
@@ -344,6 +576,8 @@ export class PowerAppRuntime {
   private displayNameToInternal = new Map<string, string>();
   private savedDataMemory: Record<string, string> = {};
   private formSubmitted = new Set<string>();
+  private connectorShapes = new Map<string, ConnectorShape>();
+  private activeModernTheme: any;
 
   constructor(app: ParsedApp, initialDataSources: Record<string, Record<string, unknown>[]>, user?: MockUser) {
     this.app = app;
@@ -373,6 +607,20 @@ export class PowerAppRuntime {
         }
       }
     }
+
+    // Resolve App.Theme from ModernThemes.json or built-in theme name
+    const mtName = app.theme.modernThemeName;
+    const mtPrimary = app.theme.modernPrimaryColor ? parseColorString(app.theme.modernPrimaryColor) : null;
+    if (mtPrimary) {
+      this.activeModernTheme = buildModernTheme(mtName || 'CustomModernTheme', mtPrimary);
+    } else if (mtName && mtName in POWER_APPS_ENUMS) {
+      this.activeModernTheme = POWER_APPS_ENUMS[mtName];
+    } else {
+      this.activeModernTheme = POWER_APPS_ENUMS.PowerAppsTheme;
+    }
+
+    // Pre-analyze connector return shapes and consumed fields for smarter mock responses
+    this.connectorShapes = analyzeConnectorShapes(app);
 
     // Clone initial mock data sources
     for (const [k, rows] of Object.entries(initialDataSources)) {
@@ -655,185 +903,217 @@ export class PowerAppRuntime {
     // Live user-edited input properties take precedence
     const live = this.controlStates[control.name];
     const tpl = control.templateName.toLowerCase();
-
-    if (propName === 'Text' && (tpl === 'text' || tpl.includes('textinput'))) {
-      if (live && live.text !== undefined) return live.text;
-      // Fall back to Default
-      const def = this.evalControlProp(control, 'Default', scope);
-      return isBlankValue(def) ? '' : toStringVal(def);
+    const isTextInputTpl =
+      tpl === 'text' ||
+      tpl.includes('textinput') ||
+      tpl.includes('textbox') ||
+      tpl.includes('searchbox') ||
+      tpl.includes('resizabletextarea');
+    const isSelectionTpl =
+      tpl === 'dropdown' ||
+      tpl.includes('dropdown') ||
+      tpl === 'combobox' ||
+      tpl.includes('combobox') ||
+      tpl === 'listbox' ||
+      tpl === 'radio' ||
+      tpl === 'gallery' ||
+      tpl.includes('pivot') ||
+      tpl.includes('tablist') ||
+      tpl.includes('commandbar') ||
+      tpl.includes('nav');
+    const cycleKey = `${control.name}::${propName}`;
+    if (this.evaluatingKeys.has(cycleKey)) {
+      return undefined; // cycle guard covering both special handlers and raw rules
     }
 
-    if (propName === 'HtmlText' && tpl === 'richtexteditor') {
-      if (live && live.text !== undefined) return live.text;
-      const def = this.evalControlProp(control, 'Default', scope);
-      return isBlankValue(def) ? '' : toStringVal(def);
-    }
-
-    if (propName === 'Value' && (tpl === 'text' || tpl.includes('textinput'))) {
-      if (live && live.text !== undefined) return live.text;
-      const def = this.evalControlProp(control, 'Value', { ...scope });
-      if (!isBlankValue(def)) return def;
-      return this.evalControlProp(control, 'Default', scope);
-    }
-
-    if (propName === 'Selected' && (tpl === 'dropdown' || tpl.includes('dropdown') || tpl === 'combobox' || tpl.includes('combobox') || tpl === 'listbox' || tpl === 'radio' || tpl === 'gallery')) {
-      if (live && live.selected !== undefined) return live.selected;
-      // Check DefaultSelectedItems first (Modern ComboBox / ComboBox)
-      const defSelItems = this.evalControlProp(control, 'DefaultSelectedItems', scope);
-      if (Array.isArray(defSelItems) && defSelItems.length > 0) {
-        return defSelItems[0];
-      }
-      // Default to first item in Items (or matching Default)
-      const items = this.evalControlProp(control, 'Items', scope);
-      if (Array.isArray(items) && items.length > 0) {
-        const defVal = this.evalControlProp(control, 'Default', scope);
-        if (!isBlankValue(defVal)) {
-          const match = items.find((it) => {
-            if (it && typeof it === 'object') {
-              return Object.values(it).some((v) => powerFxEquals(v, defVal));
-            }
-            return powerFxEquals(it, defVal);
-          });
-          if (match) return match;
-        }
-        return items[0];
-      }
-      return null;
-    }
-
-    if (propName === 'SelectedItems' && (tpl === 'combobox' || tpl.includes('combobox') || tpl === 'listbox')) {
-      if (live && live.selectedItems) return live.selectedItems;
-      const sel = this.evalControlProp(control, 'Selected', scope);
-      return sel ? [sel] : [];
-    }
-
-    if (propName === 'AllItems' && tpl === 'gallery') {
-      const items = this.evalControlProp(control, 'Items', scope);
-      return Array.isArray(items) ? items : [];
-    }
-
-    if ((propName === 'Value' || propName === 'Checked') && (tpl === 'checkbox' || tpl.includes('checkbox') || tpl === 'toggle' || tpl.includes('toggle'))) {
-      if (live && live.checked !== undefined) return live.checked;
-      const defRule = this.getRawRule(control, 'Default') ?? this.getRawRule(control, 'Checked');
-      return defRule ? toBool(this.evalScript(defRule, { ...scope, selfControl: control })) : false;
-    }
-
-    if (propName === 'Value' && (tpl === 'slider' || tpl.includes('slider') || tpl === 'rating')) {
-      if (live && live.value !== undefined) return toNumber(live.value);
-      const defRule = this.getRawRule(control, 'Default') ?? this.getRawRule(control, 'Value');
-      return defRule ? toNumber(this.evalScript(defRule, { ...scope, selfControl: control })) : 50;
-    }
-
-    if (propName === 'Value' && tpl.includes('numberinput')) {
-      if (live && live.value !== undefined) return toNumber(live.value);
-      if (live && live.text !== undefined && live.text !== '') return toNumber(live.text);
-      const defRule = this.getRawRule(control, 'Value') ?? this.getRawRule(control, 'Default');
-      return defRule ? toNumber(this.evalScript(defRule, { ...scope, selfControl: control })) : 0;
-    }
-
-    if (propName === 'Attachments' && (tpl === 'attachments' || control.templateId.toLowerCase().includes('attachments'))) {
-      if (live && live.attachments) return live.attachments;
-      const itemsRule = this.getRawRule(control, 'Items');
-      if (itemsRule) {
-        const v = this.evalScript(itemsRule, { ...scope, selfControl: control });
-        if (Array.isArray(v)) return v;
-      }
-      return [];
-    }
-
-    if (
-      (propName === 'Media' || propName === 'Photo' || propName === 'Image') &&
-      (tpl === 'addmedia' || tpl === 'camera' || tpl === 'peninput' || control.templateId.toLowerCase().includes('inkcontrol'))
-    ) {
-      if (live && live.media !== undefined) return live.media;
-    }
-
-    if (propName === 'SelectedDate' && (tpl === 'datepicker' || tpl.includes('datepicker'))) {
-      if (live && live.selectedDate !== undefined) return live.selectedDate;
-      const defRule = this.getRawRule(control, 'DefaultDate') ?? this.getRawRule(control, 'Value');
-      if (defRule) {
-        const v = this.evalScript(defRule, { ...scope, selfControl: control });
-        if (v instanceof Date) return v;
-      }
-      return new Date();
-    }
-
-    // Form control runtime properties
-    if (tpl === 'form' || tpl === 'formviewer') {
-      if (propName === 'Mode') {
-        if (this.formModes[control.name] !== undefined) return this.formModes[control.name];
-        const defModeRule = this.getRawRule(control, 'DefaultMode');
-        if (!defModeRule) return 0;
-        const evalDef = this.evalScript(defModeRule, { ...scope, selfControl: control });
-        if (evalDef === 1 || String(evalDef).toLowerCase() === 'new') return 1;
-        if (evalDef === 2 || String(evalDef).toLowerCase() === 'view') return 2;
-        return 0;
-      }
-      if (propName === 'LastSubmit') return this.formLastSubmit[control.name] ?? {};
-      if (propName === 'Valid') return this.validateForm(control, scope).valid;
-      if (propName === 'Unsaved') return this.isFormUnsaved(control);
-      if (propName === 'Updates') return this.collectFormUpdates(control, scope);
-    }
-
-    if ((tpl === 'typeddatacard' || tpl === 'datacard') && propName === 'Error') {
-      const explicitRule = this.getRawRule(control, 'Error');
-      if (explicitRule) {
-        const val = this.evalScript(explicitRule, { ...scope, selfControl: control });
-        if (!isBlankValue(val)) return toStringVal(val);
-      }
-      if (control.parentName && this.formSubmitted.has(control.parentName)) {
-        const req = toBool(this.evalControlProp(control, 'Required', scope));
-        if (req) {
-          const upd = 'Update' in control.rules ? this.evalControlProp(control, 'Update', { ...scope, parentControl: control }) : undefined;
-          if (isBlankValue(upd)) return 'This field is required.';
-        }
-      }
-      return '';
-    }
-
-    // Cache key only when no row-specific ThisItem/locals/component instance exist
-    const cacheable = !scope.thisItem && !scope.thisRecord && !scope.locals && !scope.aliases && !scope.componentInstance;
-    const cacheKey = `${control.name}::${propName}`;
-    if (cacheable && this.propCache.has(cacheKey)) {
-      return this.propCache.get(cacheKey);
-    }
-
-    if (this.evaluatingKeys.has(cacheKey)) {
-      return undefined; // cycle guard
-    }
-
-    const script = this.getRawRule(control, propName);
-    if (script === undefined) {
-      // Implicit defaults for Screen dimensions and standard control defaults
-      if (control.templateName === 'screen') {
-        if (propName === 'Width') return this.app.metadata.scaleToFit ? this.app.metadata.width : this.viewportWidth;
-        if (propName === 'Height') return this.app.metadata.scaleToFit ? this.app.metadata.height : this.viewportHeight;
-        if (propName === 'Size') return this.computeScreenSize();
-      }
-      if (propName === 'Visible') return true;
-      if (propName === 'DisplayMode') return 'edit';
-      if (propName === 'ZIndex') return 1;
-      if (propName === 'TemplateWidth') return this.app.metadata.width;
-      if (propName === 'TemplateHeight') return 60;
-      return undefined;
-    }
-
-    this.evaluatingKeys.add(cacheKey);
-    try {
-      const parentCtrl = control.parentName ? this.app.controlsByName[control.parentName] : undefined;
-      let result = this.evalScript(script, {
+    const parentCtrl = control.parentName ? this.app.controlsByName[control.parentName] : undefined;
+    const evalRaw = (script: string) =>
+      this.evalScript(script, {
         ...scope,
         selfControl: control,
         parentControl: scope.parentControl || parentCtrl,
       });
+
+    this.evaluatingKeys.add(cycleKey);
+    try {
+      if (propName === 'Text' && isTextInputTpl) {
+        if (live && live.text !== undefined) return live.text;
+        const valRule = this.getRawRule(control, 'Value');
+        if (valRule !== undefined) {
+          const v = evalRaw(valRule);
+          return isBlankValue(v) ? '' : toStringVal(v);
+        }
+        const searchRule = this.getRawRule(control, 'SearchText');
+        if (searchRule !== undefined && this.getRawRule(control, 'Default') === undefined) {
+          const v = evalRaw(searchRule);
+          return isBlankValue(v) ? '' : toStringVal(v);
+        }
+        const def = this.evalControlProp(control, 'Default', scope);
+        return isBlankValue(def) ? '' : toStringVal(def);
+      }
+
+      if (propName === 'HtmlText' && tpl === 'richtexteditor') {
+        if (live && live.text !== undefined) return live.text;
+        const def = this.evalControlProp(control, 'Default', scope);
+        return isBlankValue(def) ? '' : toStringVal(def);
+      }
+
+      if (propName === 'Value' && isTextInputTpl) {
+        if (live && live.text !== undefined) return live.text;
+        const valRule = this.getRawRule(control, 'Value');
+        if (valRule !== undefined) {
+          const v = evalRaw(valRule);
+          if (!isBlankValue(v)) return v;
+        }
+        return this.evalControlProp(control, 'Default', scope);
+      }
+
+      if (propName === 'Selected' && isSelectionTpl) {
+        if (live && live.selected !== undefined) return live.selected;
+        // Check DefaultSelectedItems first (Modern ComboBox / ComboBox)
+        const defSelItems = this.evalControlProp(control, 'DefaultSelectedItems', scope);
+        if (Array.isArray(defSelItems) && defSelItems.length > 0) {
+          return defSelItems[0];
+        }
+        // Default to first item in Items (or matching Default)
+        const items = this.evalControlProp(control, 'Items', scope);
+        if (Array.isArray(items) && items.length > 0) {
+          const defVal = this.evalControlProp(control, 'Default', scope);
+          if (!isBlankValue(defVal)) {
+            const match = items.find((it) => {
+              if (it && typeof it === 'object') {
+                return Object.values(it).some((v) => powerFxEquals(v, defVal));
+              }
+              return powerFxEquals(it, defVal);
+            });
+            if (match) return match;
+          }
+          return items[0];
+        }
+        return null;
+      }
+
+      if (propName === 'SelectedItems' && (tpl === 'combobox' || tpl.includes('combobox') || tpl === 'listbox')) {
+        if (live && live.selectedItems) return live.selectedItems;
+        const sel = this.evalControlProp(control, 'Selected', scope);
+        return sel ? [sel] : [];
+      }
+
+      if (propName === 'AllItems' && tpl === 'gallery') {
+        const items = this.evalControlProp(control, 'Items', scope);
+        return Array.isArray(items) ? items : [];
+      }
+
+      if ((propName === 'Value' || propName === 'Checked') && (tpl === 'checkbox' || tpl.includes('checkbox') || tpl === 'toggle' || tpl.includes('toggle'))) {
+        if (live && live.checked !== undefined) return live.checked;
+        const defRule = this.getRawRule(control, 'Default') ?? this.getRawRule(control, 'Checked');
+        return defRule ? toBool(evalRaw(defRule)) : false;
+      }
+
+      if (propName === 'Value' && (tpl === 'slider' || tpl.includes('slider') || tpl === 'rating')) {
+        if (live && live.value !== undefined) return toNumber(live.value);
+        const defRule = this.getRawRule(control, 'Default') ?? this.getRawRule(control, 'Value');
+        return defRule ? toNumber(evalRaw(defRule)) : 50;
+      }
+
+      if (propName === 'Value' && tpl.includes('numberinput')) {
+        if (live && live.value !== undefined) return toNumber(live.value);
+        if (live && live.text !== undefined && live.text !== '') return toNumber(live.text);
+        const defRule = this.getRawRule(control, 'Value') ?? this.getRawRule(control, 'Default');
+        return defRule ? toNumber(evalRaw(defRule)) : 0;
+      }
+
+      if (propName === 'Attachments' && (tpl === 'attachments' || control.templateId.toLowerCase().includes('attachments'))) {
+        if (live && live.attachments) return live.attachments;
+        const itemsRule = this.getRawRule(control, 'Items');
+        if (itemsRule) {
+          const v = evalRaw(itemsRule);
+          if (Array.isArray(v)) return v;
+        }
+        return [];
+      }
+
+      if (
+        (propName === 'Media' || propName === 'Photo' || propName === 'Image') &&
+        (tpl === 'addmedia' || tpl === 'camera' || tpl === 'peninput' || control.templateId.toLowerCase().includes('inkcontrol'))
+      ) {
+        if (live && live.media !== undefined) return live.media;
+      }
+
+      if (propName === 'SelectedDate' && (tpl === 'datepicker' || tpl.includes('datepicker'))) {
+        if (live && live.selectedDate !== undefined) return live.selectedDate;
+        const defRule = this.getRawRule(control, 'DefaultDate') ?? this.getRawRule(control, 'Value');
+        if (defRule) {
+          const v = evalRaw(defRule);
+          if (v instanceof Date) return v;
+        }
+        return new Date();
+      }
+
+      // Form control runtime properties
+      if (tpl === 'form' || tpl === 'formviewer') {
+        if (propName === 'Mode') {
+          if (this.formModes[control.name] !== undefined) return this.formModes[control.name];
+          const defModeRule = this.getRawRule(control, 'DefaultMode');
+          if (!defModeRule) return 0;
+          const evalDef = evalRaw(defModeRule);
+          if (evalDef === 1 || String(evalDef).toLowerCase() === 'new') return 1;
+          if (evalDef === 2 || String(evalDef).toLowerCase() === 'view') return 2;
+          return 0;
+        }
+        if (propName === 'LastSubmit') return this.formLastSubmit[control.name] ?? {};
+        if (propName === 'Valid') return this.validateForm(control, scope).valid;
+        if (propName === 'Unsaved') return this.isFormUnsaved(control);
+        if (propName === 'Updates') return this.collectFormUpdates(control, scope);
+      }
+
+      if ((tpl === 'typeddatacard' || tpl === 'datacard') && propName === 'Error') {
+        const explicitRule = this.getRawRule(control, 'Error');
+        if (explicitRule) {
+          const val = evalRaw(explicitRule);
+          if (!isBlankValue(val)) return toStringVal(val);
+        }
+        if (control.parentName && this.formSubmitted.has(control.parentName)) {
+          const req = toBool(this.evalControlProp(control, 'Required', scope));
+          if (req) {
+            const upd = 'Update' in control.rules ? this.evalControlProp(control, 'Update', { ...scope, parentControl: control }) : undefined;
+            if (isBlankValue(upd)) return 'This field is required.';
+          }
+        }
+        return '';
+      }
+
+      // Cache key only when no row-specific ThisItem/locals/component instance exist
+      const cacheable = !scope.thisItem && !scope.thisRecord && !scope.locals && !scope.aliases && !scope.componentInstance;
+      if (cacheable && this.propCache.has(cycleKey)) {
+        return this.propCache.get(cycleKey);
+      }
+
+      const script = this.getRawRule(control, propName);
+      if (script === undefined) {
+        // Implicit defaults for Screen dimensions and standard control defaults
+        if (control.templateName === 'screen') {
+          if (propName === 'Width') return this.app.metadata.scaleToFit ? this.app.metadata.width : this.viewportWidth;
+          if (propName === 'Height') return this.app.metadata.scaleToFit ? this.app.metadata.height : this.viewportHeight;
+          if (propName === 'Size') return this.computeScreenSize();
+        }
+        if (propName === 'Visible') return true;
+        if (propName === 'DisplayMode') return 'edit';
+        if (propName === 'ZIndex') return 1;
+        if (propName === 'TemplateWidth') return this.app.metadata.width;
+        if (propName === 'TemplateHeight') return 60;
+        return undefined;
+      }
+
+      let result = evalRaw(script);
       // In Power Fx, an explicit Visible rule that evaluates to Blank() / undefined is false
       if (propName === 'Visible') {
         result = toBool(result);
       }
-      if (cacheable) this.propCache.set(cacheKey, result);
+      if (cacheable) this.propCache.set(cycleKey, result);
       return result;
     } finally {
-      this.evaluatingKeys.delete(cacheKey);
+      this.evaluatingKeys.delete(cycleKey);
     }
   }
 
@@ -1052,7 +1332,7 @@ export class PowerAppRuntime {
         ActiveScreen: this.getActiveScreen()
           ? { __screenName: this.getActiveScreen()!.name, Name: this.getActiveScreen()!.name }
           : null,
-        Theme: POWER_APPS_ENUMS.PowerAppsTheme,
+        Theme: this.activeModernTheme || POWER_APPS_ENUMS.PowerAppsTheme,
       };
       return appObj;
     }
@@ -1469,15 +1749,74 @@ export class PowerAppRuntime {
       case 'launch': {
         const url = toStringVal(ev(0));
         if (url) {
-          this.connectorLogs.push({
-            id: this.nextLogId++,
-            connector: 'System',
-            action: 'Launch',
-            args: [url],
-            timestamp: Date.now(),
-          });
+          this.connectorLogs = [
+            ...this.connectorLogs.slice(-49),
+            {
+              id: this.nextLogId++,
+              connector: 'System',
+              action: 'Launch',
+              args: [url],
+              timestamp: Date.now(),
+            },
+          ];
         }
         return undefined;
+      }
+
+      case 'copy': {
+        const text = toStringVal(ev(0));
+        this.connectorLogs = [
+          ...this.connectorLogs.slice(-49),
+          {
+            id: this.nextLogId++,
+            connector: 'System',
+            action: 'Copy',
+            args: [text],
+            timestamp: Date.now(),
+          },
+        ];
+        return undefined;
+      }
+
+      case 'download': {
+        const url = toStringVal(ev(0));
+        this.connectorLogs = [
+          ...this.connectorLogs.slice(-49),
+          {
+            id: this.nextLogId++,
+            connector: 'System',
+            action: 'Download',
+            args: [url],
+            timestamp: Date.now(),
+          },
+        ];
+        return undefined;
+      }
+
+      case 'requesthide':
+        return undefined;
+
+      case 'relate':
+      case 'unrelate': {
+        this.connectorLogs = [
+          ...this.connectorLogs.slice(-49),
+          {
+            id: this.nextLogId++,
+            connector: 'Dataverse',
+            action: fn === 'relate' ? 'Relate' : 'Unrelate',
+            args: args.map((a) => this.evalNode(a, scope)),
+            timestamp: Date.now(),
+          },
+        ];
+        return undefined;
+      }
+
+      case 'astype':
+        return ev(0);
+
+      case 'istype': {
+        const v = ev(0);
+        return Boolean(v && typeof v === 'object');
       }
 
       case 'concurrent': {
@@ -1938,6 +2277,32 @@ export class PowerAppRuntime {
         return undefined;
       }
 
+      case 'update': {
+        const target = this.resolveTargetTable(args[0], scope);
+        if (!target || args.length < 3) return undefined;
+        const oldRec = ev(1);
+        const newRec = ev(2);
+        let idx = target.rows.indexOf(oldRec as Record<string, unknown>);
+        if (idx === -1 && oldRec && typeof oldRec === 'object') {
+          const oldObj = oldRec as Record<string, unknown>;
+          const id = getFieldCI(oldObj, 'ID');
+          if (!isBlankValue(id)) {
+            idx = target.rows.findIndex((r) => powerFxEquals(getFieldCI(r, 'ID'), id));
+          } else {
+            const keys = Object.keys(oldObj);
+            idx = target.rows.findIndex((r) =>
+              keys.every((k) => powerFxEquals(getFieldCI(r, k), oldObj[k]))
+            );
+          }
+        }
+        if (idx >= 0) {
+          const replaced = toRecordRow(newRec);
+          target.rows[idx] = replaced;
+          return replaced;
+        }
+        return undefined;
+      }
+
       case 'updateif': {
         const target = this.resolveTargetTable(args[0], scope);
         if (!target || args.length < 3) return undefined;
@@ -2132,7 +2497,7 @@ export class PowerAppRuntime {
           const key = toStringVal(val).toLowerCase();
           if (!seen.has(key)) {
             seen.add(key);
-            out.push({ Value: val });
+            out.push({ Value: val, Result: val });
           }
         }
         return out;
@@ -2476,8 +2841,61 @@ export class PowerAppRuntime {
       }
       case 'sqrt':
         return Math.sqrt(Math.max(0, toNumber(ev(0))));
-      case 'power':
-        return Math.pow(toNumber(ev(0)), toNumber(ev(1)));
+      case 'power': {
+        const r = Math.pow(toNumber(ev(0)), toNumber(ev(1)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'exp': {
+        const r = Math.exp(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'sin': {
+        const r = Math.sin(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'cos': {
+        const r = Math.cos(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'tan': {
+        const r = Math.tan(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'cot': {
+        const t = Math.tan(toNumber(ev(0)));
+        return t === 0 || !Number.isFinite(t) ? 0 : 1 / t;
+      }
+      case 'asin': {
+        const r = Math.asin(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'acos': {
+        const r = Math.acos(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'atan': {
+        const r = Math.atan(toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'atan2': {
+        // Power Fx signature: Atan2(x, y)
+        const r = Math.atan2(toNumber(ev(1)), toNumber(ev(0)));
+        return Number.isFinite(r) ? r : 0;
+      }
+      case 'degrees':
+        return toNumber(ev(0)) * (180 / Math.PI);
+      case 'radians':
+        return toNumber(ev(0)) * (Math.PI / 180);
+      case 'hex2dec': {
+        const n = parseInt(toStringVal(ev(0)).trim(), 16);
+        return Number.isFinite(n) ? n : 0;
+      }
+      case 'dec2hex': {
+        const n = Math.trunc(toNumber(ev(0)));
+        const places = args.length >= 2 ? Math.max(0, Math.trunc(toNumber(ev(1)))) : 0;
+        const hex = n >= 0 ? n.toString(16) : (n >>> 0).toString(16);
+        return hex.toUpperCase().padStart(places, '0');
+      }
       case 'rand':
         return Math.random();
       case 'randbetween': {
@@ -2526,37 +2944,39 @@ export class PowerAppRuntime {
         return Number.isNaN(ms) ? null : new Date(ms);
       }
       case 'year': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
-        return d.getFullYear();
+        const d = toValidDate(ev(0));
+        return d ? d.getFullYear() : null;
       }
       case 'month': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
-        return d.getMonth() + 1;
+        const d = toValidDate(ev(0));
+        return d ? d.getMonth() + 1 : null;
       }
       case 'day': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
-        return d.getDate();
+        const d = toValidDate(ev(0));
+        return d ? d.getDate() : null;
       }
       case 'weekday': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
+        const d = toValidDate(ev(0));
+        if (!d) return null;
         const start = args.length >= 2 ? toNumber(ev(1)) : 1; // 1 = Sunday (1..7), 2 = Monday (1..7)
         const jsDay = d.getDay(); // 0=Sun..6=Sat
         return start === 2 ? (jsDay === 0 ? 7 : jsDay) : jsDay + 1;
       }
       case 'hour': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
-        return d.getHours();
+        const d = toValidDate(ev(0));
+        return d ? d.getHours() : null;
       }
       case 'minute': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
-        return d.getMinutes();
+        const d = toValidDate(ev(0));
+        return d ? d.getMinutes() : null;
       }
       case 'second': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
-        return d.getSeconds();
+        const d = toValidDate(ev(0));
+        return d ? d.getSeconds() : null;
       }
       case 'istoday': {
-        const d = ev(0) instanceof Date ? (ev(0) as Date) : new Date(toStringVal(ev(0)));
+        const d = toValidDate(ev(0));
+        if (!d) return false;
         const now = this.getNow();
         return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
       }
@@ -2616,30 +3036,129 @@ export class PowerAppRuntime {
     ];
 
     const lowAction = action.toLowerCase();
-    if (lowAction.includes('searchuser')) {
-      return {
-        value: [
-          {
-            Id: 'mock-aad-user-1',
-            DisplayName: this.user.FullName,
-            Mail: this.user.Email,
-            UserPrincipalName: this.user.Email,
-            JobTitle: 'Preview User',
-            Department: 'IT Operations',
-          },
-        ],
-      };
+    const shape = this.connectorShapes.get(`${connector.toLowerCase()}.${lowAction}`);
+    const mockUsers = [
+      {
+        Id: 'mock-aad-user-1',
+        DisplayName: this.user.FullName,
+        Mail: this.user.Email,
+        UserPrincipalName: this.user.Email,
+        JobTitle: 'Preview User',
+        Department: 'IT Operations',
+      },
+      {
+        Id: 'mock-aad-user-2',
+        DisplayName: 'Anna Weber',
+        Mail: 'anna.weber@example.com',
+        UserPrincipalName: 'anna.weber@example.com',
+        JobTitle: 'Product Manager',
+        Department: 'Digital',
+      },
+      {
+        Id: 'mock-aad-user-3',
+        DisplayName: 'Lukas Meyer',
+        Mail: 'lukas.meyer@example.com',
+        UserPrincipalName: 'lukas.meyer@example.com',
+        JobTitle: 'Cloud Architect',
+        Department: 'IT Operations',
+      },
+    ];
+    if (lowAction.includes('searchuserv2')) {
+      return { value: mockUsers };
     }
-    if (lowAction.includes('myprofile')) {
+    if (lowAction.includes('searchuser')) {
+      return shape?.unwrapValue ? { value: mockUsers } : mockUsers;
+    }
+    if (lowAction.includes('userphotometadata')) {
+      return { HasPhoto: true, Id: 'mock-photo-1', ContentType: 'image/svg+xml' };
+    }
+    if (lowAction.includes('userphoto')) {
+      return this.user.Image || this.app.resources['SampleImage'] || '';
+    }
+    if (lowAction.includes('myprofile') || lowAction.includes('userprofile') || lowAction.includes('manager')) {
       return {
         id: 'mock-aad-user-1',
         displayName: this.user.FullName,
         mail: this.user.Email,
         userPrincipalName: this.user.Email,
+        jobTitle: 'Preview User',
+        department: 'IT Operations',
+      };
+    }
+    if (lowAction.includes('getemails')) {
+      const emails = [1, 2, 3].map((idx) => ({
+        Id: `msg-${idx}`,
+        Subject: `Sample Notification #${idx}`,
+        From: 'notifications@example.com',
+        To: this.user.Email,
+        BodyPreview: `Preview message body ${idx} for testing.`,
+        DateTimeReceived: new Date(Date.now() - idx * 3600_000).toISOString(),
+        IsRead: idx > 1,
+      }));
+      return lowAction.includes('v3') || lowAction.includes('v4') || shape?.unwrapValue ? { value: emails } : emails;
+    }
+    if (lowAction.includes('calendar') && lowAction.includes('get')) {
+      const events = [1, 2, 3].map((idx) => ({
+        id: `evt-${idx}`,
+        subject: `Project Sync ${idx}`,
+        start: new Date(Date.now() + idx * 86400_000).toISOString(),
+        end: new Date(Date.now() + idx * 86400_000 + 3600_000).toISOString(),
+        location: idx === 1 ? 'Microsoft Teams' : `Room ${idx}01`,
+      }));
+      return shape?.unwrapValue ? { value: events } : events;
+    }
+    if (lowAction.includes('listmytasks') || lowAction.includes('listtasks')) {
+      return {
+        value: [1, 2, 3].map((idx) => ({
+          id: `task-${idx}`,
+          title: `Review item #${idx}`,
+          percentComplete: idx === 1 ? 100 : idx === 2 ? 50 : 0,
+          dueDateTime: new Date(Date.now() + idx * 86400_000).toISOString(),
+        })),
+      };
+    }
+    if (lowAction.includes('listplans')) {
+      return { value: [{ id: 'plan-1', title: 'Project Plan' }] };
+    }
+    if (lowAction.includes('getallteams') || lowAction.includes('listownedgroups')) {
+      return { value: [{ id: 'team-1', displayName: 'Engineering Team', description: 'Preview Team' }] };
+    }
+    if (lowAction.includes('getchannels')) {
+      return { value: [{ id: 'ch-1', displayName: 'General' }] };
+    }
+    if (lowAction.includes('getlocation')) {
+      return {
+        name: 'Berlin',
+        point: { coordinates: [52.52, 13.405] },
+        address: { formattedAddress: 'Berlin, Germany' },
+      };
+    }
+    if (lowAction === 'predict') {
+      return {
+        text: 'Mock AI prediction result',
+        predictionOutput: { text: 'Mock AI prediction result' },
+        results: [{ label: 'General', score: 0.94 }],
       };
     }
     if (lowAction.includes('sendemail')) {
       return { status: 'mock-sent' };
+    }
+    if (shape && (shape.fields.length > 0 || /^(get|list|search|fetch|load|find)/.test(lowAction))) {
+      const fields = shape.fields.length > 0 ? shape.fields : ['Id', 'Name', 'Title', 'Value'];
+      const rows = [1, 2, 3].map((idx) => {
+        const rec: Record<string, unknown> = {};
+        for (const f of fields) {
+          const fl = f.toLowerCase();
+          if (fl === 'id') rec[f] = `mock-${idx}`;
+          else if (fl.includes('email') || fl.includes('mail')) rec[f] = this.user.Email;
+          else if (fl.includes('date') || fl.includes('time')) rec[f] = new Date(Date.now() - idx * 3600_000).toISOString();
+          else if (fl.includes('count') || fl.includes('score') || fl.includes('amount')) rec[f] = idx * 10;
+          else if (fl.startsWith('is') || fl.startsWith('has') || fl.includes('active')) rec[f] = idx <= 2;
+          else rec[f] = `${action} ${f} ${idx}`;
+        }
+        return rec;
+      });
+      return shape.unwrapValue ? { value: rows } : rows;
     }
     return { value: [] };
   }

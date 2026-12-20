@@ -557,4 +557,127 @@ describe('Synthetic .msapp loader, mock DB, and runtime integration', () => {
     app1.dispose();
     app2.dispose();
   });
+
+  it('loads legacy Entities.json .msapp, nested wrapper .zip, and .pa.yaml .msapp', async () => {
+    // 1. Legacy pre-2019 Entities.json format
+    const legacyZip = new JSZip();
+    legacyZip.file('PublishInfo.json', JSON.stringify({ AppName: 'LegacyApp', LogoFileName: 'logo.svg' }));
+    legacyZip.file('logo.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>');
+    legacyZip.file(
+      'Themes.json',
+      JSON.stringify({ CurrentTheme: 'defaultTheme', CustomThemes: [{ name: 'defaultTheme', palette: [], styles: [] }] })
+    );
+    legacyZip.file(
+      'Entities.json',
+      JSON.stringify({
+        Entities: [
+          { Type: 'ResourceInfo', Name: 'HeroImg', FileName: 'hero.svg', Path: 'Assets\\Images\\hero.svg' },
+          ctrl('1', 'App', 'appinfo', {}),
+          ctrl('2', 'Screen1', 'screen', {}, [ctrl('3', 'lbl_Hi', 'label', { Text: '"Legacy Hello"' })]),
+        ],
+        Components: [],
+      })
+    );
+    legacyZip.file('Assets\\Images\\hero.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>');
+    const legacyBytes = await legacyZip.generateAsync({ type: 'uint8array' });
+    const legacyApp = await loadMsapp(legacyBytes, 'LegacyApp.msapp');
+    expect(legacyApp.metadata.name).toBe('LegacyApp');
+    expect(legacyApp.metadata.logoUrl).toBeTruthy();
+    expect(legacyApp.resources['HeroImg']).toBeTruthy();
+    expect(legacyApp.screens.map((s) => s.name)).toEqual(['Screen1']);
+    expect(legacyApp.controlsByName['lbl_Hi'].rules['Text']).toBe('"Legacy Hello"');
+    legacyApp.dispose();
+
+    // 2. Nested wrapper .zip containing an app export zip + an unrelated Flow zip
+    const innerAppZip = new JSZip();
+    innerAppZip.file('Microsoft.PowerApps/apps/123/app.msapp', legacyBytes);
+    const innerFlowZip = new JSZip();
+    innerFlowZip.file('Microsoft.Flow/flows/manifest.json', '{}');
+    const bundleZip = new JSZip();
+    bundleZip.file('AppExport.zip', await innerAppZip.generateAsync({ type: 'uint8array' }));
+    bundleZip.file('FlowExport.zip', await innerFlowZip.generateAsync({ type: 'uint8array' }));
+    const bundleBytes = await bundleZip.generateAsync({ type: 'uint8array' });
+    const extractedBundle = await extractMsappsFromArchive(bundleBytes, 'Bundle.zip');
+    expect(extractedBundle.entries.length).toBe(1);
+    const bundledApp = await loadMsapp(extractedBundle.entries[0].bytes, extractedBundle.entries[0].name);
+    expect(bundledApp.screens.map((s) => s.name)).toEqual(['Screen1']);
+    bundledApp.dispose();
+
+    // 3. Modern .pa.yaml-only .msapp
+    const yamlZip = new JSZip();
+    yamlZip.file('Properties.json', JSON.stringify({ DocumentLayoutWidth: 1366, DocumentLayoutHeight: 768 }));
+    yamlZip.file('Src\\App.pa.yaml', 'App:\n  Control: App\n  Children:\n  - Host:\n      Control: Host\n');
+    yamlZip.file(
+      'Src\\Screen1.pa.yaml',
+      [
+        'Screen1:',
+        '  Control: Screen',
+        '  Children:',
+        '  - Container1:',
+        '      Control: GroupContainer',
+        '      Variant: horizontalAutoLayoutContainer',
+        '      Properties:',
+        '        Width: =Parent.Width * 0.5',
+        '      Children:',
+        '      - lbl_Yaml:',
+        '          Control: Label',
+        '          Properties:',
+        '            Text: ="YAML Works"',
+      ].join('\n')
+    );
+    const yamlBytes = await yamlZip.generateAsync({ type: 'uint8array' });
+    const yamlApp = await loadMsapp(yamlBytes, 'YamlApp.msapp');
+    expect(yamlApp.screens.map((s) => s.name)).toEqual(['Screen1']);
+    expect(yamlApp.controlsByName['Container1'].templateName).toBe('groupcontainer');
+    expect(yamlApp.controlsByName['lbl_Yaml'].rules['Text']).toBe('"YAML Works"');
+    yamlApp.dispose();
+  });
+
+  it('loads ModernThemes, component CustomProperties defaults, unpacked source ZIPs, and identifies flow-only ZIPs', async () => {
+    // 1. ModernThemes.json + Component CustomProperties defaults
+    const mtZip = new JSZip();
+    mtZip.file('Properties.json', JSON.stringify({ DocumentLayoutWidth: 1366, DocumentLayoutHeight: 768 }));
+    mtZip.file('References/ModernThemes.json', JSON.stringify({ Themes: [{ ThemeName: 'SteelTheme' }] }));
+    mtZip.file(
+      'Components/4.json',
+      JSON.stringify({
+        TopParent: {
+          Type: 'ControlInfo',
+          ControlUniqueId: '4',
+          Name: 'cmpHeader',
+          Template: {
+            Name: 'cmpHeader',
+            IsComponentDefinition: true,
+            CustomProperties: [{ Name: 'HeaderTitle', Default: '"Default Title"' }],
+          },
+          Rules: [],
+          Children: [],
+        },
+      })
+    );
+    mtZip.file('Controls/5.json', JSON.stringify({ TopParent: ctrl('5', 'Screen1', 'screen', {}) }));
+    const mtApp = await loadMsapp(await mtZip.generateAsync({ type: 'uint8array' }), 'ModernTheme.msapp');
+    expect(mtApp.theme.modernThemeName).toBe('SteelTheme');
+    expect(mtApp.components['cmpHeader'].rules['HeaderTitle']).toBe('"Default Title"');
+    mtApp.dispose();
+
+    // 2. Unpacked source subfolder ZIP (e.g. GitHub repo zip with `<repo>/Src/*.pa.yaml`)
+    const repoZip = new JSZip();
+    repoZip.file('my-repo-main/README.md', '# App');
+    repoZip.file('my-repo-main/Src/App.pa.yaml', 'App:\n  Control: App\n');
+    repoZip.file('my-repo-main/Src/Home.pa.yaml', 'Home:\n  Control: Screen\n  Children:\n  - lbl_1:\n      Control: Label\n      Properties:\n        Text: ="Hi"\n');
+    const repoBytes = await repoZip.generateAsync({ type: 'uint8array' });
+    const extractedRepo = await extractMsappsFromArchive(repoBytes, 'my-repo-main.zip');
+    expect(extractedRepo.entries.length).toBe(1);
+    const repoApp = await loadMsapp(extractedRepo.entries[0].bytes, extractedRepo.entries[0].name);
+    expect(repoApp.screens.map((s) => s.name)).toEqual(['Home']);
+    repoApp.dispose();
+
+    // 3. Flow-only ZIP throws specific FLOW_ONLY_ARCHIVE error
+    const flowZip = new JSZip();
+    flowZip.file('Microsoft.Flow/flows/abc/definition.json', '{}');
+    flowZip.file('manifest.json', '{}');
+    const flowBytes = await flowZip.generateAsync({ type: 'uint8array' });
+    await expect(extractMsappsFromArchive(flowBytes, 'FlowOnly.zip')).rejects.toThrow('FLOW_ONLY_ARCHIVE');
+  });
 });

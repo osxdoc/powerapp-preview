@@ -301,6 +301,32 @@ const fontProxy = new Proxy<Record<string, string>>(
   }
 );
 
+export function buildModernTheme(
+  name: string,
+  primary: RgbaColor,
+  font = "'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif"
+) {
+  return {
+    Name: name,
+    Font: font,
+    Colors: {
+      Primary: primary,
+      PrimaryForeground: makeColor(255, 255, 255, 1),
+      Darker10: fadeColor(primary, -0.15),
+      Darker20: fadeColor(primary, -0.28),
+      Darker30: fadeColor(primary, -0.45),
+      Lighter10: fadeColor(primary, 0.14),
+      Lighter20: fadeColor(primary, 0.28),
+      Lighter30: fadeColor(primary, 0.44),
+      Lighter40: fadeColor(primary, 0.62),
+      Lighter50: fadeColor(primary, 0.75),
+      Lighter60: fadeColor(primary, 0.85),
+      Lighter70: fadeColor(primary, 0.9),
+      Lighter80: fadeColor(primary, 0.95),
+    },
+  };
+}
+
 export const POWER_APPS_ENUMS: Record<string, any> = {
   Color: colorProxy,
   Icon: iconProxy,
@@ -484,6 +510,14 @@ export const POWER_APPS_ENUMS: Record<string, any> = {
       Lighter80: makeColor(245, 249, 254, 1),
     },
   },
+  SteelTheme: buildModernTheme('SteelTheme', makeColor(80, 96, 114, 1)),
+  RedTheme: buildModernTheme('RedTheme', makeColor(164, 38, 44, 1)),
+  PurpleTheme: buildModernTheme('PurpleTheme', makeColor(102, 45, 145, 1)),
+  GreenTheme: buildModernTheme('GreenTheme', makeColor(16, 124, 16, 1)),
+  TeamsTheme: buildModernTheme('TeamsTheme', makeColor(98, 100, 167, 1)),
+  BlueTheme: buildModernTheme('BlueTheme', makeColor(0, 120, 212, 1)),
+  ForestTheme: buildModernTheme('ForestTheme', makeColor(11, 106, 11, 1)),
+  DarkTheme: buildModernTheme('DarkTheme', makeColor(41, 41, 41, 1)),
   // Common Modern Control enums
   'ButtonCanvas.Appearance': {
     Primary: 'primary',

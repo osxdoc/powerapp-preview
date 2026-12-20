@@ -159,12 +159,18 @@ export function App() {
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : '';
-        setError(msg.includes('Keine gültige PowerApp') ? t.errInvalidFile : msg || t.errLoadArchive);
+        if (msg.includes('FLOW_ONLY_ARCHIVE')) {
+          setError(t.errFlowOnlyArchive);
+        } else if (msg.includes('Keine gültige PowerApp')) {
+          setError(t.errInvalidFile);
+        } else {
+          setError(msg || t.errLoadArchive);
+        }
       } finally {
         setLoading(false);
       }
     },
-    [openParsedMsapp, t.errInvalidFile, t.errLoadArchive]
+    [openParsedMsapp, t.errFlowOnlyArchive, t.errInvalidFile, t.errLoadArchive]
   );
 
   const handleResetMockDb = useCallback(
