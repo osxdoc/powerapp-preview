@@ -63,6 +63,7 @@ export const PowerAppSelect: React.FC<PowerAppSelectProps> = ({
 }) => {
   const triggerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [hoveredTrigger, setHoveredTrigger] = useState(false);
   const [pressedTrigger, setPressedTrigger] = useState(false);
@@ -208,11 +209,16 @@ export const PowerAppSelect: React.FC<PowerAppSelectProps> = ({
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
+    const handleScroll = (event: Event) => {
+      // Capturing scroll also sees the scrollable options inside the portal.
+      if (event.target instanceof Node && popupRef.current?.contains(event.target)) return;
+      close();
+    };
     window.addEventListener('resize', close);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   }, [open]);
 
@@ -222,7 +228,9 @@ export const PowerAppSelect: React.FC<PowerAppSelectProps> = ({
       if (!prev) {
         setQuery('');
         setHoveredIdx(null);
-        setActiveKeyIdx(selectedIdx >= 0 ? selectedIdx : 0);
+        // Opening clears the search, so account for the optional empty row in the full list.
+        const hasEmptyRow = allowEmpty && !selectMultiple;
+        setActiveKeyIdx(selectedIdx >= 0 ? selectedIdx + (hasEmptyRow ? 1 : 0) : 0);
       }
       return !prev;
     });
@@ -294,6 +302,7 @@ export const PowerAppSelect: React.FC<PowerAppSelectProps> = ({
               style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
             />
             <div
+              ref={popupRef}
               role="listbox"
               aria-multiselectable={selectMultiple || undefined}
               onKeyDown={handleKeyDown}
@@ -343,7 +352,7 @@ export const PowerAppSelect: React.FC<PowerAppSelectProps> = ({
                   />
                 </div>
               )}
-              <div style={{ overflowY: 'auto', flex: 1 }}>
+              <div style={{ overflowY: 'auto', overscrollBehaviorY: 'contain', flex: 1 }}>
                 {filteredEntries.length === 0 ? (
                   <div
                     style={{
